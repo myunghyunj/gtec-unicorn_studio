@@ -1,0 +1,48 @@
+# Python environments & bytecode caches
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+*.egg-info/
+
+# macOS metadata & local Qt symlink mirrors
+.DS_Store
+._*
+qt_plugins_mirror/
+
+# Recorded EEG sessions, videos & local run outputs
+runs/
+*.gteg
+!fixtures/sample_replay_check.gteg
+*.mp4
+*.mov
+
+# Compiled launcher binaries & release artifacts (rebuilt via scripts/ and packaging/)
+Unicorn-Viewer.app/Contents/MacOS/
+Unicorn-Viewer.app/Contents/_CodeSignature/
+Unicorn-Viewer-Source.zip
+Unicorn-Viewer.exe
+*.dmg
+*.exe
+*.sha256
+*.res
+*.obj
+packaging/UnicornViewer.ico
+
+# Local vendor examples, legacy scratch scripts & internal development logs
+s3e2_hybrid_black.py
+unicorn-lsl/
+unicorn-lsl.zip
+check_unicorn.py
+stream_eeg.py
+AGENT_SYNC.md
+process_plan.md
+goldfish_review_report.md
+*_DRIFT_REPORT.md

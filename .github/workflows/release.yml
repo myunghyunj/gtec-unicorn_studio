@@ -1,0 +1,186 @@
+name: Release (macOS .dmg & Windows .exe)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-dmg:
+    name: Build & Verify macOS ARM64 .dmg
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12 & run full macOS CI test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          uv python install 3.12
+          uv venv .venv --python 3.12
+          uv pip install --python .venv/bin/python -r requirements.txt
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            brew install ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+          chmod +x ./scripts/build_macos_app.sh ./scripts/setup_macos.command ./packaging/build_macos_dmg.sh
+          ./scripts/build_macos_app.sh
+          .venv/bin/python -W error::ResourceWarning -m unittest discover -s tests -t . -v
+
+      - name: Build signed Unicorn-Viewer.app and GNCL-compliant macOS .dmg
+        run: |
+          chmod +x ./scripts/build_macos_app.sh ./scripts/setup_macos.command ./packaging/build_macos_dmg.sh
+          ./packaging/build_macos_dmg.sh dist/macos
+          ARCHS="$(lipo -archs Unicorn-Viewer.app/Contents/MacOS/UnicornViewer)"
+          test "$ARCHS" = "arm64"
+          MINOS="$(vtool -show-build Unicorn-Viewer.app/Contents/MacOS/UnicornViewer | awk '$1 == "minos" { print $2; exit }')"
+          test "$MINOS" = "14.0"
+          ls -la dist/macos/*.dmg dist/macos/*.dmg.sha256
+          (cd dist/macos && shasum -a 256 -c *.dmg.sha256)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: |
+            dist/macos/*.dmg
+            dist/macos/*.dmg.sha256
+          if-no-files-found: error
+
+  build-windows-exe:
+    name: Build & Verify Windows x64 .exe & Installer
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install and verify ffmpeg & ffprobe for deterministic .mp4 replay tests
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+            $chocoBin = Join-Path $env:ChocolateyInstall "bin"
+            if (Test-Path $chocoBin) {
+              $env:PATH = "$chocoBin;$env:PATH"
+              Add-Content -Path $env:GITHUB_PATH -Value $chocoBin
+            }
+          }
+          ffmpeg -version
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version failed with exit code $LASTEXITCODE" }
+          ffprobe -version
+          if ($LASTEXITCODE -ne 0) { throw "ffprobe -version failed with exit code $LASTEXITCODE" }
+
+      - name: Set up Python 3.12 x64 & run full Windows CI test suite
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: "1"
+        run: |
+          uv python install 3.12
+          uv venv .venv --python 3.12
+          uv pip install --python .venv/Scripts/python.exe -r requirements.txt
+          .venv/Scripts/python.exe -W error::ResourceWarning -m unittest discover -s tests -t . -v
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build & verify GNCL-compliant Windows .exe, portable .zip, and NSIS -setup.exe
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          .venv/Scripts/python.exe packaging/build_windows.py --out-dir dist/windows
+          $zipFiles = @(Get-ChildItem dist/windows/*-windows-x64.zip)
+          $setupFiles = @(Get-ChildItem dist/windows/*-setup.exe)
+          if ($zipFiles.Count -ne 1) { throw "Expected exactly 1 *-windows-x64.zip artifact, found $($zipFiles.Count)" }
+          if ($setupFiles.Count -ne 1) { throw "Expected exactly 1 *-setup.exe artifact, found $($setupFiles.Count)" }
+          foreach ($artifact in @($zipFiles[0], $setupFiles[0])) {
+            $sidecar = "$($artifact.FullName).sha256"
+            if (-not (Test-Path $sidecar)) { throw "Missing required SHA-256 sidecar: $sidecar" }
+            $expected = ((Get-Content -Raw $sidecar).Trim() -split '\s+')[0].ToLowerInvariant()
+            $actual = (Get-FileHash -Algorithm SHA256 -Path $artifact.FullName).Hash.ToLowerInvariant()
+            if ($expected -ne $actual) { throw "SHA-256 mismatch for $($artifact.Name): expected $expected, got $actual" }
+            Get-Content $sidecar
+          }
+
+          # Smoke-test Unicorn-Viewer.exe from extracted release .zip layout
+          $smokeRoot = Join-Path $env:RUNNER_TEMP "unicorn-viewer-release-smoke"
+          if (Test-Path $smokeRoot) { Remove-Item -Recurse -Force $smokeRoot }
+          Expand-Archive -Path $zipFiles[0].FullName -DestinationPath $smokeRoot -Force
+          $extractedDir = Join-Path $smokeRoot "Unicorn-Viewer"
+          New-Item -ItemType Junction -Path (Join-Path $extractedDir ".venv") -Target (Resolve-Path ".venv").Path | Out-Null
+          $reqSha = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $extractedDir "requirements.txt")).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText(
+            (Join-Path $extractedDir ".venv\.unicorn_setup_complete"),
+            "$reqSha`n",
+            [System.Text.UTF8Encoding]::new($false)
+          )
+          try {
+            $proc = Start-Process -FilePath (Join-Path $extractedDir "Unicorn-Viewer.exe") -ArgumentList "--help" -PassThru -Wait
+            if ($proc.ExitCode -ne 0) { throw "Unicorn-Viewer.exe --help exited with $($proc.ExitCode)" }
+          } finally {
+            cmd /c rmdir (Join-Path $extractedDir ".venv") 2>$null | Out-Null
+            Remove-Item -Recurse -Force $smokeRoot -ErrorAction SilentlyContinue
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: |
+            dist/windows/*-windows-x64.zip
+            dist/windows/*-windows-x64.zip.sha256
+            dist/windows/*-setup.exe
+            dist/windows/*-setup.exe.sha256
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-macos-dmg, build-windows-exe]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify all required release artifacts and SHA-256 sidecars
+        run: |
+          set -euo pipefail
+          cd release-assets
+          shopt -s nullglob
+          for pattern in "*.dmg" "*.dmg.sha256" "*-windows-x64.zip" "*-windows-x64.zip.sha256" "*-setup.exe" "*-setup.exe.sha256"; do
+            matches=( $pattern )
+            if [[ ${#matches[@]} -ne 1 ]]; then
+              echo "ERROR: Expected exactly 1 release asset matching '$pattern', found ${#matches[@]}" >&2
+              ls -la
+              exit 1
+            fi
+          done
+          sha256sum -c *.sha256
+
+      - name: Publish verified macOS .dmg and Windows .exe release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/*.dmg
+            release-assets/*.dmg.sha256
+            release-assets/*-windows-x64.zip
+            release-assets/*-windows-x64.zip.sha256
+            release-assets/*-setup.exe
+            release-assets/*-setup.exe.sha256

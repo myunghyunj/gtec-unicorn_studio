@@ -1,0 +1,9 @@
+gpype[gui]==4.2.0
+gtec-unicorn==2.0.0
+PySide6>=6.7
+pyqtgraph>=0.13
+numpy>=2.0
+scipy>=1.13
+matplotlib>=3.9
+Pillow>=10.0
+pyobjc-framework-Cocoa>=10.0; sys_platform == "darwin"

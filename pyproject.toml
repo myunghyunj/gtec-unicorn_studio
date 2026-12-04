@@ -1,0 +1,98 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "unicorn-eeg-viewer"
+version = "1.0.0"
+description = "Cross-platform macOS & Windows 250 Hz EEG viewer, .gteg v1.0 recorder, and extensible neurofeedback/BCI plugin SDK for the g.tec Unicorn Hybrid Black."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+keywords = ["eeg", "bci", "neurofeedback", "unicorn-hybrid-black", "gpype", "macos", "windows", "pyside6"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: MacOS X",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: Microsoft :: Windows :: Windows 10",
+    "Operating System :: Microsoft :: Windows :: Windows 11",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Human Machine Interfaces",
+]
+dependencies = [
+    "gpype[gui]==4.2.0",
+    "gtec-unicorn==2.0.0",
+    "PySide6>=6.7",
+    "pyqtgraph>=0.13",
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "matplotlib>=3.9",
+    "Pillow>=10.0",
+    "pyobjc-framework-Cocoa>=10.0; sys_platform == 'darwin'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.6",
+]
+
+[project.scripts]
+unicorn-viewer = "view_eeg:main"
+unicorn-doodle = "nf_doodle_plugin:main"
+unicorn-hardware-check = "unicorn_hardware_check:main"
+
+[tool.setuptools]
+include-package-data = false
+packages = ["plugins", "plugins.doodle_jump"]
+py-modules = [
+    "analyze_unicorn_check",
+    "eeg_band_guide",
+    "eeg_band_panel",
+    "eeg_canvas",
+    "eeg_channel_dsp",
+    "eeg_colormaps",
+    "eeg_controls",
+    "eeg_cursor",
+    "eeg_detail",
+    "eeg_detail_widgets",
+    "eeg_glass",
+    "eeg_gteg_import",
+    "eeg_materials",
+    "eeg_montage",
+    "eeg_motion",
+    "eeg_nf_dsp",
+    "eeg_plugin_catalog",
+    "eeg_plugin_host",
+    "eeg_plugin_sdk",
+    "eeg_record_control",
+    "eeg_recording",
+    "eeg_spectrum",
+    "eeg_stream",
+    "eeg_toolbar",
+    "eeg_typography",
+    "eeg_updates",
+    "eeg_window",
+    "eeg_workspace_widgets",
+    "gteg_format",
+    "nf_doodle_engine",
+    "nf_doodle_plugin",
+    "nf_doodle_replay",
+    "unicorn_hardware_check",
+    "view_eeg",
+]
+
+[tool.setuptools.package-data]
+"plugins.doodle_jump" = ["plugin.json"]
+
+[tool.ruff]
+line-length = 108
+target-version = "py310"

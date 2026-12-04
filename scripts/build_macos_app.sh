@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Build and ad-hoc sign Unicorn-Viewer.app in an unsynced staging directory
+# (avoids macOS iCloud/FileProvider FinderInfo xattr errors per Apple QA1940).
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP_BUNDLE="${ROOT_DIR}/Unicorn-Viewer.app"
+LAUNCHER_SRC="${APP_BUNDLE}/Contents/Resources/launcher.c"
+ARCH="${UNICORN_ARCH:-arm64}"
+MIN_MACOS="${UNICORN_MIN_MACOS:-14.0}"
+
+if [[ ! -f "${LAUNCHER_SRC}" ]]; then
+    echo "Error: missing ${LAUNCHER_SRC}" >&2
+    exit 1
+fi
+
+verify_macho_target() {
+    local bin_path="$1"
+    local archs build_info minos
+    archs="$(lipo -archs "${bin_path}")"
+    if [[ "${archs}" != "${ARCH}" ]]; then
+        echo "Error: ${bin_path} archs='${archs}', expected '${ARCH}'" >&2
+        exit 1
+    fi
+    build_info="$(vtool -show-build "${bin_path}")"
+    minos="$(printf '%s\n' "${build_info}" | awk '$1 == "minos" { print $2; exit }')"
+    if [[ "${minos}" != "${MIN_MACOS}" ]]; then
+        echo "Error: ${bin_path} minos='${minos}', expected '${MIN_MACOS}'" >&2
+        printf '%s\n' "${build_info}" >&2
+        exit 1
+    fi
+}
+
+STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/unicorn-viewer-build.XXXXXX")"
+trap 'rm -rf "${STAGE_DIR}"' EXIT
+
+STAGED_APP="${STAGE_DIR}/Unicorn-Viewer.app"
+mkdir -p "${STAGED_APP}/Contents/MacOS" "${STAGED_APP}/Contents/Resources"
+cp "${APP_BUNDLE}/Contents/Info.plist" "${STAGED_APP}/Contents/Info.plist"
+cp "${APP_BUNDLE}/Contents/Resources/launcher.c" "${STAGED_APP}/Contents/Resources/launcher.c"
+if [[ -f "${APP_BUNDLE}/Contents/Resources/AppIcon.icns" ]]; then
+    cp "${APP_BUNDLE}/Contents/Resources/AppIcon.icns" "${STAGED_APP}/Contents/Resources/AppIcon.icns"
+fi
+
+xattr -cr "${STAGED_APP}"
+cc -arch "${ARCH}" -mmacosx-version-min="${MIN_MACOS}" -Os \
+    "${STAGED_APP}/Contents/Resources/launcher.c" \
+    -o "${STAGED_APP}/Contents/MacOS/UnicornViewer"
+chmod 755 "${STAGED_APP}/Contents/MacOS/UnicornViewer"
+verify_macho_target "${STAGED_APP}/Contents/MacOS/UnicornViewer"
+
+codesign --force --deep -s - "${STAGED_APP}"
+codesign --verify --deep --strict "${STAGED_APP}"
+
+mkdir -p "${APP_BUNDLE}/Contents/MacOS"
+cp -p "${STAGED_APP}/Contents/MacOS/UnicornViewer" "${APP_BUNDLE}/Contents/MacOS/.UnicornViewer.tmp"
+mv "${APP_BUNDLE}/Contents/MacOS/.UnicornViewer.tmp" "${APP_BUNDLE}/Contents/MacOS/UnicornViewer"
+rm -rf "${APP_BUNDLE}/Contents/_CodeSignature"
+cp -R "${STAGED_APP}/Contents/_CodeSignature" "${APP_BUNDLE}/Contents/_CodeSignature"
+
+verify_macho_target "${APP_BUNDLE}/Contents/MacOS/UnicornViewer"
+codesign --verify --verbose=2 "${APP_BUNDLE}"
+
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [[ -x "${LSREGISTER}" ]]; then
+    "${LSREGISTER}" -f "${APP_BUNDLE}" >/dev/null 2>&1 || true
+fi
+
+echo "Built and verified ${APP_BUNDLE} (arch=${ARCH}, minos=${MIN_MACOS})"
