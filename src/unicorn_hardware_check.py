@@ -50,7 +50,12 @@ from scipy import signal as sp_signal
 # Workspace & macOS Qt Plugin Mirror Bootstrap (MUST run BEFORE Qt / gpype)
 # ---------------------------------------------------------------------------
 
-WORKSPACE_DIR: Path = Path(__file__).resolve().parent
+_HERE_DIR: Path = Path(__file__).resolve().parent
+WORKSPACE_DIR: Path = (
+    _HERE_DIR.parent
+    if _HERE_DIR.name == "src" and ((_HERE_DIR.parent / "pyproject.toml").is_file() or (_HERE_DIR.parent / "view_eeg.py").is_file())
+    else _HERE_DIR
+)
 
 
 def _default_qt_mirror_dir() -> Path:
@@ -227,8 +232,9 @@ if sys.platform == "darwin" and not os.environ.get("QT_PLUGIN_PATH") and "PySide
 
 import gpype as gp  # noqa: E402
 
-if str(WORKSPACE_DIR) not in sys.path:
-    sys.path.insert(0, str(WORKSPACE_DIR))
+for _p in (_HERE_DIR, WORKSPACE_DIR):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from eeg_recording import RawRecorder  # noqa: E402
 from gteg_format import ALPHA_10HZ_COLUMNS, read_gteg, write_gteg  # noqa: E402
@@ -487,7 +493,7 @@ def build_relaunch_script(
     analyzer = (
         Path(analyzer_path)
         if analyzer_path is not None
-        else WORKSPACE_DIR / "analyze_unicorn_check.py"
+        else _HERE_DIR / "analyze_unicorn_check.py"
     )
     run_path = Path(run_dir)
 
@@ -3625,8 +3631,9 @@ def _next_action_for_stage(failed_stage: str, error_message: str) -> str:
 
 def _invoke_offline_analysis(run_dir: Path, *, render_mp4: bool = False) -> dict[str, Any]:
     """Import and invoke ``analyze_unicorn_check.analyze_run_dir`` (with ``analyze_run`` fallback)."""
-    if str(WORKSPACE_DIR) not in sys.path:
-        sys.path.insert(0, str(WORKSPACE_DIR))
+    for _p in (_HERE_DIR, WORKSPACE_DIR):
+        if _p.is_dir() and str(_p) not in sys.path:
+            sys.path.insert(0, str(_p))
     import analyze_unicorn_check
 
     fn = getattr(analyze_unicorn_check, "analyze_run_dir", None) or getattr(
@@ -3818,7 +3825,7 @@ def _read_device_metadata_pre_start(
 
         return {
             "source_type": "gp.HybridBlack",
-            "local_mac_bluetooth": True,
+            "local_mac_bluetooth": sys.platform == "darwin",
             "serial_number": str(amp.serial_number),
             "firmware_version": str(amp.firmware_version)
             if amp.firmware_version is not None
@@ -3868,7 +3875,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         "environment": env_meta,
         "device": {
             "source_type": "gp.HybridBlack",
-            "local_mac_bluetooth": True,
+            "local_mac_bluetooth": sys.platform == "darwin",
             "serial_number": args.serial or "UNKNOWN",
             "firmware_version": None,
             "device_version": None,

@@ -87,8 +87,11 @@ py-modules = [
     "nf_doodle_plugin",
     "nf_doodle_replay",
     "unicorn_hardware_check",
-    "view_eeg",
 ]
+
+[tool.setuptools.package-dir]
+"" = "src"
+plugins = "plugins"
 
 [tool.setuptools.package-data]
 "plugins.doodle_jump" = ["plugin.json"]

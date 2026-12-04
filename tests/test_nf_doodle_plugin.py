@@ -822,11 +822,21 @@ with tempfile.TemporaryDirectory() as td:
     assert plugin.is_popped_out is False
     assert viewer.pages.currentWidget() is ws
 
-    # 5. Full recording lifecycle via ChatGPT's viewer.recording (_SaveRecording QThread):
-    #    start -> capture 750 frames -> start round -> tick -> finish() -> enriched .gteg verified BEFORE settled!
+    # 5. Full recording lifecycle via the combined "Start + Record" button:
+    #    cancelled save dialog leaves game idle; accepted path starts recording & logs exact 1 ROUND_START!
+    from unittest.mock import patch as _rec_patch
+
     gteg_out = td_path / "plugin_recorded.gteg"
-    assert plugin.start_recording_to(gteg_out, overwrite=True)
-    ws.start_round()
+    viewer.recording.set_input_available(True)
+    with _rec_patch.object(viewer.recording, "choose_file", return_value=None):
+        ws.start_record_button.click()
+    assert ws.engine.state == "idle", f"Cancelled Start + Record should keep game idle, got {ws.engine.state!r}"
+    assert buf.recorder.recording is False
+
+    with _rec_patch.object(viewer.recording, "choose_file", return_value=gteg_out):
+        ws.start_record_button.click()
+    assert buf.recorder.recording is True
+    assert ws.engine.state == "playing"
 
     t0 = time.monotonic()
     for f_i in range(75):  # 750 samples @ 250 Hz = 3.0 s -> 11 alpha estimates
@@ -853,7 +863,8 @@ with tempfile.TemporaryDirectory() as td:
     def _on_settled(ok: bool) -> None:
         # Read archive RIGHT INSIDE settled handler to prove quit-guard safety!
         sess_now = gteg_format.read_gteg(gteg_out, verify_checksums=True)
-        settled_results.append((ok, len(sess_now.raw_eeg), len(sess_now.game_state or []), sess_now.alpha_10hz is not None, "game" in sess_now.manifest))
+        round_starts = [ev for ev in sess_now.events if ev.get("phase") == "ROUND_START"]
+        settled_results.append((ok, len(sess_now.raw_eeg), len(sess_now.game_state or []), sess_now.alpha_10hz is not None, "game" in sess_now.manifest, len(round_starts)))
         loop.quit()
 
     viewer.recording.settled.connect(_on_settled)
@@ -862,12 +873,13 @@ with tempfile.TemporaryDirectory() as td:
     loop.exec()
 
     assert len(settled_results) == 1, f"Expected settled signal once, got {settled_results}"
-    ok_flag, n_raw, n_states, has_alpha, has_game_meta = settled_results[0]
+    ok_flag, n_raw, n_states, has_alpha, has_game_meta, n_round_starts = settled_results[0]
     assert ok_flag is True
     assert n_raw == 750
     assert n_states >= 1
     assert has_alpha is True
     assert has_game_meta is True
+    assert n_round_starts == 1, f"Expected exact 1 ROUND_START from Start + Record, got {n_round_starts}"
     assert plugin.last_enriched_gteg == gteg_out
 
     # 6. Load recorded .gteg into in-plugin Replay mode & deterministic render mode
@@ -923,7 +935,7 @@ with tempfile.TemporaryDirectory() as td:
 """
         env = dict(os.environ)
         env["QT_QPA_PLATFORM"] = "offscreen"
-        env["PYTHONPATH"] = str(WORKSPACE_DIR)
+        env["PYTHONPATH"] = os.pathsep.join((str(WORKSPACE_DIR / "src"), str(WORKSPACE_DIR)))
         proc = subprocess.run(
             [sys.executable, "-W", "error::ResourceWarning", "-c", probe],
             env=env,
@@ -965,7 +977,7 @@ with tempfile.TemporaryDirectory() as td:
                     sys.executable,
                     "-W",
                     "error::ResourceWarning",
-                    str(WORKSPACE_DIR / "nf_doodle_replay.py"),
+                    str(WORKSPACE_DIR / "src" / "nf_doodle_replay.py"),
                     "--gteg",
                     str(gteg_path),
                     "--out-mp4",
@@ -1009,6 +1021,40 @@ with tempfile.TemporaryDirectory() as td:
             self.assertEqual(int(streams[0]["width"]), 1280)
             self.assertEqual(int(streams[0]["height"]), 720)
             self.assertEqual(int(streams[0]["nb_frames"]), 60)  # 6.0 s @ 10 fps
+
+            # Decode two distinct movie times (0.1 s vs 4.5 s) and verify canvas gameplay motion (never frozen at t=0)
+            ffmpeg_bin = ndr._find_ffmpeg_binary()
+            self.assertIsNotNone(ffmpeg_bin, "Expected ffmpeg binary installed for frame decode check")
+
+            def _decode_frame_rgb(ts_s: float) -> np.ndarray:
+                dec = subprocess.run(
+                    [
+                        str(ffmpeg_bin),
+                        "-v", "error",
+                        "-ss", f"{ts_s:.2f}",
+                        "-i", str(out_mp4),
+                        "-frames:v", "1",
+                        "-f", "rawvideo",
+                        "-pix_fmt", "rgb24",
+                        "pipe:1",
+                    ],
+                    capture_output=True,
+                    check=True,
+                )
+                expected_bytes = 1280 * 720 * 3
+                self.assertEqual(len(dec.stdout), expected_bytes)
+                return np.frombuffer(dec.stdout, dtype=np.uint8).reshape(720, 1280, 3)
+
+            frame_early = _decode_frame_rgb(0.10)
+            frame_late = _decode_frame_rgb(4.50)
+            # Check gameplay viewport region (left 900 px) shows genuine animation & state progression
+            vp_diff = np.abs(frame_early[:, :900, :].astype(np.int16) - frame_late[:, :900, :].astype(np.int16))
+            changed_pixels = int(np.count_nonzero(np.any(vp_diff > 10, axis=2)))
+            self.assertGreater(
+                changed_pixels,
+                2000,
+                f"Exported MP4 appears frozen between t=0.1 s and t=4.5 s (changed_pixels={changed_pixels})",
+            )
 
             # Verify strict RFC-8259 summary JSON (allow_nan=False)
             self.assertTrue(out_summary.is_file())
@@ -1072,6 +1118,7 @@ with tempfile.TemporaryDirectory() as td:
             direct = ndr.summarize_doodle_session(gteg_path)
             self.assertEqual(direct["n_samples"], 1500)
 
+            src_pythonpath = os.pathsep.join((str(WORKSPACE_DIR / "src"), str(WORKSPACE_DIR)))
             pure_probe = subprocess.run(
                 [
                     sys.executable,
@@ -1085,6 +1132,7 @@ with tempfile.TemporaryDirectory() as td:
                         "assert 'PySide6' not in sys.modules and 'gpype' not in sys.modules"
                     ),
                 ],
+                env={**os.environ, "PYTHONPATH": src_pythonpath},
                 capture_output=True,
                 text=True,
                 check=False,
@@ -1095,7 +1143,7 @@ with tempfile.TemporaryDirectory() as td:
             out_hi_mp4 = td_path / "doodle_real_ui_1600x1040.mp4"
             ui_env = dict(os.environ)
             ui_env["QT_QPA_PLATFORM"] = "offscreen"
-            ui_env["PYTHONPATH"] = str(WORKSPACE_DIR)
+            ui_env["PYTHONPATH"] = src_pythonpath
             hi_proc = subprocess.run(
                 [
                     sys.executable,
@@ -1632,7 +1680,7 @@ with tempfile.TemporaryDirectory() as td:
 """
         env = dict(os.environ)
         env["QT_QPA_PLATFORM"] = "offscreen"
-        env["PYTHONPATH"] = str(WORKSPACE_DIR)
+        env["PYTHONPATH"] = os.pathsep.join((str(WORKSPACE_DIR / "src"), str(WORKSPACE_DIR)))
         proc = subprocess.run(
             [sys.executable, "-W", "error::ResourceWarning", "-c", probe],
             env=env,
@@ -2136,7 +2184,9 @@ with tempfile.TemporaryDirectory() as td:
         QApplication.processEvents()
         assert ws_rep._replay_time_s < 0.5
 
-        # HUD fit check at 936 px and 973 px with ALPHA BOOST 100% + REPLAY (.gteg)
+        # HUD fit & pairwise non-overlap check at 936 px and 973 px across ALL 4 visible labels
+        from PySide6.QtCore import QPoint, QRect
+
         viewer.pages.setCurrentWidget(ws_rep)
         viewer.window_handle.show()
         for win_w in (936, 973):
@@ -2147,14 +2197,27 @@ with tempfile.TemporaryDirectory() as td:
             )
             QApplication.processEvents()
             hud = ws_rep.canvas.top_hud
-            for lbl in (ws_rep.canvas.boost_label, ws_rep.canvas.replay_badge):
+            hud_bounds = QRect(0, 0, hud.width(), hud.height())
+            hud_labels = (
+                ("score", ws_rep.canvas.score_label),
+                ("best", ws_rep.canvas.best_label),
+                ("boost", ws_rep.canvas.boost_label),
+                ("replay", ws_rep.canvas.replay_badge),
+            )
+            mapped_rects = []
+            for name, lbl in hud_labels:
                 fm = QFontMetrics(lbl.font())
-                assert lbl.isVisible()
-                assert lbl.width() >= fm.horizontalAdvance(lbl.text()), f"{lbl.text()!r} clipped at {win_w}px: w={lbl.width()} < {fm.horizontalAdvance(lbl.text())}"
-                g_top = lbl.mapTo(hud, lbl.rect().topLeft())
-                g_bot = lbl.mapTo(hud, lbl.rect().bottomRight())
-                assert g_top.x() >= 0 and g_bot.x() <= hud.width(), f"{lbl.text()!r} overflows top_hud at {win_w}px"
-                assert g_top.y() >= 0 and g_bot.y() <= hud.height(), f"{lbl.text()!r} overflows top_hud vertically at {win_w}px"
+                assert lbl.isVisible(), f"{name} label hidden at {win_w}px"
+                assert lbl.width() >= fm.horizontalAdvance(lbl.text()), f"{name}={lbl.text()!r} clipped at {win_w}px: w={lbl.width()} < {fm.horizontalAdvance(lbl.text())}"
+                top_left = lbl.mapTo(hud, QPoint(0, 0))
+                rect = QRect(top_left, lbl.size())
+                assert hud_bounds.contains(rect), f"{name} rect {rect} overflows top_hud {hud_bounds} at {win_w}px"
+                mapped_rects.append((name, rect))
+            for i in range(len(mapped_rects)):
+                for j in range(i + 1, len(mapped_rects)):
+                    n_a, r_a = mapped_rects[i]
+                    n_b, r_b = mapped_rects[j]
+                    assert not r_a.intersects(r_b), f"HUD labels {n_a} ({r_a}) and {n_b} ({r_b}) overlap at {win_w}px"
 
         ws_rep.exit_replay_mode()
         assert not viewer.gteg_importer.is_active
@@ -2192,7 +2255,7 @@ print("OFFSCREEN_DOODLE_AUDIT_REGRESSIONS_OK")
 """
         env = dict(os.environ)
         env["QT_QPA_PLATFORM"] = "offscreen"
-        env["PYTHONPATH"] = str(WORKSPACE_DIR)
+        env["PYTHONPATH"] = os.pathsep.join((str(WORKSPACE_DIR / "src"), str(WORKSPACE_DIR)))
         proc = subprocess.run(
             [sys.executable, "-W", "error::ResourceWarning", "-c", probe],
             env=env,
@@ -2569,7 +2632,7 @@ print("REORDERED_UNMOUNT_RETRY_WARN_OK")
 """
             env = dict(os.environ)
             env["QT_QPA_PLATFORM"] = "offscreen"
-            env["PYTHONPATH"] = str(WORKSPACE_DIR)
+            env["PYTHONPATH"] = os.pathsep.join((str(WORKSPACE_DIR / "src"), str(WORKSPACE_DIR)))
             proc = subprocess.run(
                 [sys.executable, "-W", "error::ResourceWarning", "-c", probe, str(reordered_path)],
                 env=env,

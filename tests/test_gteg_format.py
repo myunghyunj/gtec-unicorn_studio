@@ -338,11 +338,11 @@ def _build_synthetic_run_dir(
 class TestGtegContainerCore(unittest.TestCase):
     def test_zero_gpype_import_at_module_load(self) -> None:
         code = (
-            "import sys; sys.path.insert(0, %r); "
+            "import sys; sys.path.insert(0, %r); sys.path.insert(0, %r); "
             "import gteg_format; "
             "assert 'gpype' not in sys.modules, 'gpype imported eagerly!'; "
             "print('OK')"
-        ) % str(WORKSPACE_DIR)
+        ) % (str(WORKSPACE_DIR), str(WORKSPACE_DIR / "src"))
         proc = subprocess.run(
             [sys.executable, "-c", code],
             capture_output=True,
@@ -1012,7 +1012,7 @@ class TestSyntheticReplayFixture(unittest.TestCase):
 class TestGtegCLI(unittest.TestCase):
     def _run_cli(self, *cli_args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(WORKSPACE_DIR / "gteg_format.py"), *cli_args],
+            [sys.executable, str(WORKSPACE_DIR / "src" / "gteg_format.py"), *cli_args],
             capture_output=True,
             text=True,
         )
@@ -1083,7 +1083,7 @@ class TestArchiveAuditRegressions(unittest.TestCase):
             proc_direct = subprocess.run(
                 [
                     sys.executable,
-                    str(WORKSPACE_DIR / "nf_doodle_replay.py"),
+                    str(WORKSPACE_DIR / "src" / "nf_doodle_replay.py"),
                     "--gteg",
                     str(src),
                     "--summary-json",
@@ -1107,7 +1107,7 @@ class TestArchiveAuditRegressions(unittest.TestCase):
             proc_sym = subprocess.run(
                 [
                     sys.executable,
-                    str(WORKSPACE_DIR / "nf_doodle_replay.py"),
+                    str(WORKSPACE_DIR / "src" / "nf_doodle_replay.py"),
                     "--gteg",
                     str(src),
                     "--out-mp4",
@@ -1126,7 +1126,7 @@ class TestArchiveAuditRegressions(unittest.TestCase):
             proc_hard = subprocess.run(
                 [
                     sys.executable,
-                    str(WORKSPACE_DIR / "nf_doodle_replay.py"),
+                    str(WORKSPACE_DIR / "src" / "nf_doodle_replay.py"),
                     "--gteg",
                     str(src),
                     "--summary-json",
@@ -1144,7 +1144,7 @@ class TestArchiveAuditRegressions(unittest.TestCase):
             proc_pair = subprocess.run(
                 [
                     sys.executable,
-                    str(WORKSPACE_DIR / "nf_doodle_replay.py"),
+                    str(WORKSPACE_DIR / "src" / "nf_doodle_replay.py"),
                     "--gteg",
                     str(src),
                     "--out-mp4",
@@ -1164,7 +1164,7 @@ class TestArchiveAuditRegressions(unittest.TestCase):
             proc_default_pair = subprocess.run(
                 [
                     sys.executable,
-                    str(WORKSPACE_DIR / "nf_doodle_replay.py"),
+                    str(WORKSPACE_DIR / "src" / "nf_doodle_replay.py"),
                     "--gteg",
                     str(src),
                     "--summary-json",
@@ -1234,14 +1234,14 @@ class TestArchiveAuditRegressions(unittest.TestCase):
 
             # CLI rejects non-empty dest without --overwrite, succeeds with --overwrite
             p_rej = subprocess.run(
-                [sys.executable, str(WORKSPACE_DIR / "gteg_format.py"), "import", "--gteg", str(rich_gteg), "--out-dir", str(dest)],
+                [sys.executable, str(WORKSPACE_DIR / "src" / "gteg_format.py"), "import", "--gteg", str(rich_gteg), "--out-dir", str(dest)],
                 capture_output=True,
                 text=True,
                 check=False,
             )
             self.assertNotEqual(p_rej.returncode, 0)
             p_ok = subprocess.run(
-                [sys.executable, str(WORKSPACE_DIR / "gteg_format.py"), "import", "--gteg", str(rich_gteg), "--out-dir", str(dest), "--overwrite"],
+                [sys.executable, str(WORKSPACE_DIR / "src" / "gteg_format.py"), "import", "--gteg", str(rich_gteg), "--out-dir", str(dest), "--overwrite"],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -1536,6 +1536,7 @@ class TestArchiveAuditRegressions(unittest.TestCase):
         probe = (
             "import sys\n"
             f"sys.path.insert(0, {str(WORKSPACE_DIR)!r})\n"
+            f"sys.path.insert(0, {str(WORKSPACE_DIR / 'src')!r})\n"
             "import nf_doodle_plugin as ndp\n"
             "assert 'PySide6' not in sys.modules, 'PySide6 imported eagerly!'\n"
             "try:\n"
@@ -1562,7 +1563,7 @@ class TestArchiveAuditRegressions(unittest.TestCase):
             ro_dir = Path(ro_td) / "ro_pkg"
             ro_dir.mkdir()
             ro_script = ro_dir / "nf_doodle_plugin.py"
-            shutil.copy2(WORKSPACE_DIR / "nf_doodle_plugin.py", ro_script)
+            shutil.copy2(WORKSPACE_DIR / "src" / "nf_doodle_plugin.py", ro_script)
             ro_dir.chmod(0o555)
             try:
                 p_help = subprocess.run(

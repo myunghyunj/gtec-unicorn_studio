@@ -1030,7 +1030,7 @@ class TestUnicornCheck(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    str(WORKSPACE_DIR / "analyze_unicorn_check.py"),
+                    str(WORKSPACE_DIR / "src" / "analyze_unicorn_check.py"),
                     "--run-dir",
                     str(full_dir),
                     "--exclude-s",
@@ -1135,7 +1135,7 @@ class TestUnicornCheck(unittest.TestCase):
             bad_cli = subprocess.run(
                 [
                     sys.executable,
-                    str(WORKSPACE_DIR / "analyze_unicorn_check.py"),
+                    str(WORKSPACE_DIR / "src" / "analyze_unicorn_check.py"),
                     "--run-dir",
                     str(full_dir),
                     "--exclude-s",
@@ -1332,7 +1332,7 @@ with tempfile.TemporaryDirectory() as td:
 """
         env = dict(os.environ)
         env["QT_QPA_PLATFORM"] = "offscreen"
-        env["PYTHONPATH"] = str(WORKSPACE_DIR)
+        env["PYTHONPATH"] = os.pathsep.join((str(WORKSPACE_DIR / "src"), str(WORKSPACE_DIR)))
         proc = subprocess.run(
             [sys.executable, "-c", probe],
             env=env,
@@ -1743,7 +1743,7 @@ with tempfile.TemporaryDirectory() as td:
             cli_ok = subprocess.run(
                 [
                     sys.executable,
-                    str(WORKSPACE_DIR / "analyze_unicorn_check.py"),
+                    str(WORKSPACE_DIR / "src" / "analyze_unicorn_check.py"),
                     "--run-dir",
                     str(run_dir),
                     "--render-mp4",
@@ -1760,7 +1760,7 @@ with tempfile.TemporaryDirectory() as td:
             cli_bad = subprocess.run(
                 [
                     sys.executable,
-                    str(WORKSPACE_DIR / "analyze_unicorn_check.py"),
+                    str(WORKSPACE_DIR / "src" / "analyze_unicorn_check.py"),
                     "--run-dir",
                     str(run_dir),
                     "--render-mp4",
@@ -1932,18 +1932,19 @@ with tempfile.TemporaryDirectory() as td:
             self.assertEqual(enriched.manifest["video"]["replay_mp4"], str(run_dir / "raw_trace_replay.mp4"))
 
             # 5. Verify RawRecorder save/spool OSError propagates cleanly on close()
+            import errno as _errno
+
             err_dir = Path(td) / "err_run"
             err_dir.mkdir()
             err_logger = uhc.RawEegLogger(csv_path=err_dir / "raw_eeg.csv", simulated=True)
             err_logger.start()
             err_logger.step({uhc.PORT_IN: blocks_17[0]})
-            # Delete underlying spool directory so RawRecorder.stop() fails with OSError
-            spool_dir = err_logger.recorder._session.spool
-            # Let spool writer flush the queued block first, then remove spool file
-            time.sleep(0.15)
-            shutil.rmtree(spool_dir, ignore_errors=True)
-            with self.assertRaises(OSError):
-                err_logger.close()
+            with patch(
+                "gteg_format.os.fsync",
+                side_effect=OSError(_errno.ENOSPC, "Simulated disk full on close"),
+            ):
+                with self.assertRaises(OSError):
+                    err_logger.close()
 
     # ------------------------------------------------------------------
     # Test 13: First-class --gteg analysis on ChatGPT RawRecorder recording
@@ -1999,7 +2000,7 @@ with tempfile.TemporaryDirectory() as td:
             proc = subprocess.run(
                 [
                     sys.executable,
-                    str(WORKSPACE_DIR / "analyze_unicorn_check.py"),
+                    str(WORKSPACE_DIR / "src" / "analyze_unicorn_check.py"),
                     "--gteg",
                     str(gteg_file),
                     "--render-mp4",
@@ -2089,7 +2090,7 @@ with tempfile.TemporaryDirectory() as td:
             bad_mutex = subprocess.run(
                 [
                     sys.executable,
-                    str(WORKSPACE_DIR / "analyze_unicorn_check.py"),
+                    str(WORKSPACE_DIR / "src" / "analyze_unicorn_check.py"),
                     "--gteg",
                     str(gteg_file),
                     "--run-dir",
@@ -2105,56 +2106,144 @@ with tempfile.TemporaryDirectory() as td:
 class SecondAuditHardwareCheckTests(unittest.TestCase):
     """Regression coverage for second-audit findings F01, F03, F05-F07, F09-F13."""
 
-    def test_f01_skipped_block_fails_offline_completion_and_readiness(self) -> None:
-        from gteg_format import write_gteg
-
+    def test_f01_skipped_block_phase_order_provenance_and_aborted_reanalysis(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
-            n = 15_000
-            t = np.arange(n, dtype=np.float64) / 250.0
-            raw = np.zeros((n, 17), dtype=np.float32)
-            for ch in range(8):
-                raw[:, ch] = (12.0 * np.sin(2.0 * np.pi * 10.0 * t + 0.1 * ch)).astype(np.float32)
-            raw[:, 14] = 85.0
-            raw[:, 15] = np.arange(1, n + 1, dtype=np.float32)
-            raw[:, 16] = 1.0
-            ts = np.column_stack((np.arange(n, dtype=np.float64), 100.0 + t))
-            # Simulate a stalled timer emitting EC2 start AND protocol end at sample 15,000 (0 usable EC2 windows)
-            events = [
-                {
-                    "event_id": 1, "phase": "EYES_OPEN_1_START", "condition": "EO", "block_index": 1,
-                    "scheduled_elapsed_s": 0.0, "actual_elapsed_s": 0.0, "mono_s": 100.0,
-                    "wall_utc_iso": "2026-12-04T00:00:00.000Z", "sample_index": 0, "hardware_counter": 1,
-                },
-                {
-                    "event_id": 2, "phase": "EYES_CLOSED_1_START", "condition": "EC", "block_index": 2,
-                    "scheduled_elapsed_s": 15.0, "actual_elapsed_s": 15.0, "mono_s": 115.0,
-                    "wall_utc_iso": "2026-12-04T00:00:15.000Z", "sample_index": 3750, "hardware_counter": 3751,
-                },
-                {
-                    "event_id": 3, "phase": "EYES_OPEN_2_START", "condition": "EO", "block_index": 3,
-                    "scheduled_elapsed_s": 30.0, "actual_elapsed_s": 30.0, "mono_s": 130.0,
-                    "wall_utc_iso": "2026-12-04T00:00:30.000Z", "sample_index": 7500, "hardware_counter": 7501,
-                },
-                {
-                    "event_id": 4, "phase": "EYES_CLOSED_2_START", "condition": "EC", "block_index": 4,
-                    "scheduled_elapsed_s": 45.0, "actual_elapsed_s": 60.0, "mono_s": 160.0,
-                    "wall_utc_iso": "2026-12-04T00:01:00.000Z", "sample_index": 15_000, "hardware_counter": 15_000,
-                },
-                {
-                    "event_id": 5, "phase": "PROTOCOL_END", "condition": "POST", "block_index": 5,
-                    "scheduled_elapsed_s": 60.0, "actual_elapsed_s": 60.0, "mono_s": 160.0,
-                    "wall_utc_iso": "2026-12-04T00:01:00.000Z", "sample_index": 15_000, "hardware_counter": 15_000,
-                },
-            ]
-            gteg_path = td_path / "skipped_ec2.gteg"
-            write_gteg(
-                gteg_path, raw, ts, events,
-                manifest_extra={"local_mac_bluetooth": True, "source_mode": "live_bluetooth"},
+
+            # Reuse one healthy direct-source Mac run, varying ONE fact per variant:
+            # 1. Baseline healthy direct-source Mac run -> PASS & overall ready True
+            healthy_dir = _write_synthetic_run_dir(
+                td_path / "20261204_100000_healthy",
+                duration_s=62.0,
+                eo1_start_sample=250,
+                write_metadata=True,
+                write_live_alpha=True,
             )
-            res = auc.analyze_gteg_file(gteg_path, out_dir=td_path / "out", render_mp4=False)
-            self.assertFalse(res["stage_status"]["protocol_completed"])
-            self.assertFalse(res["verdicts"]["overall_hardware_check_ready"])
+            res_ok = auc.analyze_run_dir(healthy_dir, render_mp4=False)
+            self.assertEqual(res_ok["verdicts"]["direct_mac_acquisition"], "PASS")
+            self.assertEqual(res_ok["verdicts"]["capture_provenance"], "direct_mac_bluetooth")
+            self.assertEqual(res_ok["verdicts"]["stream_signal_qc"], "PASS")
+            self.assertTrue(res_ok["stage_status"]["protocol_completed"])
+            self.assertTrue(res_ok["verdicts"]["overall_hardware_check_ready"])
+
+            # 2. Skipped EC2 (zero usable EC2 windows) on direct-source run -> direct_mac PASS, ready False
+            skip_dir = _write_synthetic_run_dir(
+                td_path / "20261204_100100_skipped_ec2",
+                duration_s=62.0,
+                eo1_start_sample=250,
+                write_metadata=True,
+                write_live_alpha=True,
+            )
+            with (skip_dir / "events.csv").open("r", encoding="utf-8", newline="") as fh:
+                ev_rows = list(csv.DictReader(fh))
+            # Collapse EC2 start onto PROTOCOL_END so EC2 has 0 usable windows
+            end_row = ev_rows[-1]
+            ev_rows[-2]["actual_elapsed_s"] = end_row["actual_elapsed_s"]
+            ev_rows[-2]["mono_s"] = end_row["mono_s"]
+            ev_rows[-2]["sample_index"] = end_row["sample_index"]
+            ev_rows[-2]["hardware_counter"] = end_row["hardware_counter"]
+            with (skip_dir / "events.csv").open("w", encoding="utf-8", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=list(auc.EVENTS_CSV_COLUMNS))
+                w.writeheader()
+                w.writerows(ev_rows)
+            res_skip = auc.analyze_run_dir(skip_dir, render_mp4=False)
+            self.assertEqual(res_skip["verdicts"]["direct_mac_acquisition"], "PASS")
+            self.assertFalse(res_skip["stage_status"]["protocol_completed"])
+            self.assertFalse(res_skip["verdicts"]["overall_hardware_check_ready"])
+
+            # 3. Exchanging middle two phase labels (EO1, EO2, EC1, EC2) -> protocol_completed False & ready False
+            swap_dir = _write_synthetic_run_dir(
+                td_path / "20261204_100200_swapped_phases",
+                duration_s=62.0,
+                eo1_start_sample=250,
+                write_metadata=True,
+                write_live_alpha=True,
+            )
+            with (swap_dir / "events.csv").open("r", encoding="utf-8", newline="") as fh:
+                sw_rows = list(csv.DictReader(fh))
+            sw_rows[1]["phase"], sw_rows[2]["phase"] = sw_rows[2]["phase"], sw_rows[1]["phase"]
+            sw_rows[1]["condition"], sw_rows[2]["condition"] = sw_rows[2]["condition"], sw_rows[1]["condition"]
+            with (swap_dir / "events.csv").open("w", encoding="utf-8", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=list(auc.EVENTS_CSV_COLUMNS))
+                w.writeheader()
+                w.writerows(sw_rows)
+            res_swap = auc.analyze_run_dir(swap_dir, render_mp4=False)
+            self.assertEqual(res_swap["verdicts"]["direct_mac_acquisition"], "PASS")
+            self.assertFalse(res_swap["stage_status"]["protocol_completed"])
+            self.assertFalse(res_swap["verdicts"]["overall_hardware_check_ready"])
+
+            # 4. Fixture explicitly marked Windows MUST NOT receive direct-Mac Bluetooth PASS
+            win_dir = _write_synthetic_run_dir(
+                td_path / "20261204_100300_windows_origin",
+                duration_s=62.0,
+                eo1_start_sample=250,
+                write_metadata=True,
+                write_live_alpha=True,
+            )
+            win_meta_path = win_dir / "metadata_qc.json"
+            win_meta = json.loads(win_meta_path.read_text(encoding="utf-8"))
+            win_meta["environment"]["os"] = "Windows"
+            win_meta["environment"]["platform"] = "Windows-11-10.0.22631-SP0"
+            win_meta_path.write_text(json.dumps(win_meta, indent=2), encoding="utf-8")
+            res_win = auc.analyze_run_dir(win_dir, render_mp4=False)
+            self.assertEqual(res_win["verdicts"]["stream_signal_qc"], "PASS")
+            self.assertEqual(res_win["verdicts"]["direct_mac_acquisition"], "FAIL")
+            self.assertNotEqual(res_win["verdicts"]["capture_provenance"], "direct_mac_bluetooth")
+            self.assertFalse(res_win["verdicts"]["overall_hardware_check_ready"])
+
+            # 5. Re-analyzing an aborted run (with valid EO1+EC1 before abort) yields identical QC verdicts
+            abort_dir = _write_synthetic_run_dir(
+                td_path / "20261204_100400_aborted",
+                duration_s=38.0,
+                eo1_start_sample=250,
+                partial_abort=False,
+                write_metadata=True,
+                write_live_alpha=False,
+            )
+            with (abort_dir / "events.csv").open("r", encoding="utf-8", newline="") as fh:
+                ab_rows = list(csv.DictReader(fh))
+            # Keep EO1, EC1, EO2 start, then abort at 35 s (sample 9000) before EC2
+            abort_sample = 250 + int(round(35.0 * 250.0))
+            ab_rows = ab_rows[:3] + [
+                {
+                    "event_id": "4",
+                    "phase": "PROTOCOL_ABORTED",
+                    "condition": "ABORT",
+                    "block_index": "-1",
+                    "scheduled_elapsed_s": "35.000",
+                    "actual_elapsed_s": "35.000000",
+                    "mono_s": f"{1000.0 + abort_sample / 250.0:.6f}",
+                    "wall_utc_iso": "2026-12-03T13:00:36.000+00:00",
+                    "sample_index": str(abort_sample),
+                    "hardware_counter": str(abort_sample + 1),
+                    "cue_sound": "",
+                    "cue_speech": "User aborted during EO2",
+                }
+            ]
+            with (abort_dir / "events.csv").open("w", encoding="utf-8", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=list(auc.EVENTS_CSV_COLUMNS))
+                w.writeheader()
+                w.writerows(ab_rows)
+            res_ab1 = auc.analyze_run_dir(abort_dir, render_mp4=False)
+            self.assertEqual(res_ab1["stage_status"]["failed_stage"], "Stage 3")
+            self.assertEqual(res_ab1["stage_status"]["error_type"], "ProtocolAborted")
+            res_ab2 = auc.analyze_run_dir(abort_dir, render_mp4=False)
+            self.assertEqual(res_ab1["verdicts"], res_ab2["verdicts"])
+            self.assertEqual(res_ab1["verdicts"]["stream_signal_qc"], "PASS")
+            self.assertEqual(res_ab2["verdicts"]["stream_signal_qc"], "PASS")
+            self.assertEqual(res_ab2["verdicts"]["direct_mac_acquisition"], "PASS")
+            self.assertFalse(res_ab2["stage_status"]["protocol_completed"])
+            self.assertFalse(res_ab2["verdicts"]["overall_hardware_check_ready"])
+
+            # A genuine hardware acquisition failure in stage_status must still fail stream_signal_qc
+            ab_meta_path = abort_dir / "metadata_qc.json"
+            ab_meta = json.loads(ab_meta_path.read_text(encoding="utf-8"))
+            ab_meta["stage_status"]["failed_stage"] = "Stage 1"
+            ab_meta["stage_status"]["error_type"] = "BluetoothError"
+            ab_meta_path.write_text(json.dumps(ab_meta, indent=2), encoding="utf-8")
+            res_hw_fail = auc.analyze_run_dir(abort_dir, render_mp4=False)
+            self.assertEqual(res_hw_fail["verdicts"]["stream_signal_qc"], "FAIL")
+            self.assertEqual(res_hw_fail["verdicts"]["direct_mac_acquisition"], "FAIL")
 
     def test_f03_multiple_screen_takes_never_overwrite_first_clip(self) -> None:
         import io
@@ -2209,24 +2298,97 @@ class SecondAuditHardwareCheckTests(unittest.TestCase):
             self.assertIn("take=2", logged_events[2][1])
 
     def test_f05_zero_valid_placeholder_rows_do_not_satisfy_live_gate(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            gteg_out = Path(td) / "placeholder_gate.gteg"
-            logger = uhc.RawEegLogger(gteg_out)
-            try:
-                placeholder = np.zeros((250, 17), dtype=np.float32)  # counter=0, validation=0
-                logger.step({uhc.PORT_IN: placeholder})
-                snap0 = logger.snapshot()
-                self.assertEqual(snap0["total_samples"], 250)
-                self.assertEqual(snap0["valid_samples"], 0)
-                self.assertIsNone(snap0["last_valid_frame_mono_s"])
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
 
-                valid_block = np.zeros((250, 17), dtype=np.float32)
-                valid_block[:, 15] = np.arange(1, 251, dtype=np.float32)
-                valid_block[:, 16] = 1.0
-                logger.step({uhc.PORT_IN: valid_block})
-                snap1 = logger.snapshot()
-                self.assertEqual(snap1["valid_samples"], 250)
-                self.assertIsNotNone(snap1["last_valid_frame_mono_s"])
+        _qapp = QApplication.instance() or QApplication([])
+
+        class _StubScope:
+            def __init__(self) -> None:
+                self.start_enabled: bool = False
+                self.start_tooltip: str = ""
+                self.started_label: str | None = None
+                self.start_cb = None
+
+            def _delete_with_tree(self, obj: object) -> object:
+                return obj
+
+            def set_start_callback(self, cb: object) -> None:
+                self.start_cb = cb
+
+            def set_start_enabled(self, enabled: bool, tooltip: str = "") -> None:
+                self.start_enabled = bool(enabled)
+                self.start_tooltip = tooltip
+
+            def set_phase_banner(self, *_args: object) -> None:
+                pass
+
+            def mark_protocol_started(self, label: str) -> None:
+                self.started_label = label
+
+            def add_event_marker(self, *_args: object) -> None:
+                pass
+
+        class _StubSensor:
+            def set_stage_text(self, _text: str) -> None:
+                pass
+
+        class _StubPipeline:
+            def add_error_handler(self, _cb: object) -> None:
+                pass
+
+        class _StubApp:
+            window = None
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            gteg_out = td_path / "placeholder_gate.gteg"
+            logger = uhc.RawEegLogger(gteg_out)
+            scope = _StubScope()
+            fake_now = [1000.0]
+            try:
+                with patch.object(uhc.time, "monotonic", side_effect=lambda: fake_now[0]):
+                    ctrl = uhc.ProtocolController(
+                        app=_StubApp(),  # type: ignore[arg-type]
+                        pipeline=_StubPipeline(),  # type: ignore[arg-type]
+                        raw_logger=logger,
+                        eeg_scope=scope,  # type: ignore[arg-type]
+                        sensor_widget=_StubSensor(),  # type: ignore[arg-type]
+                        events_csv_path=td_path / "events.csv",
+                        countdown_s=0.0,
+                        auto_start=False,
+                        keep_open=True,
+                        no_audio=True,
+                    )
+                    try:
+                        # 1. 250 invalid placeholder scans keep Start disabled & trigger_protocol refused
+                        placeholder = np.zeros((250, 17), dtype=np.float32)  # counter=0, validation=0
+                        logger.step({uhc.PORT_IN: placeholder})
+                        ctrl._on_watchdog_tick()
+                        self.assertFalse(scope.start_enabled)
+                        ctrl.trigger_protocol()
+                        self.assertFalse(ctrl._protocol_active)
+                        self.assertIsNone(scope.started_label)
+
+                        # 2. 250 valid scans enable Start
+                        fake_now[0] += 0.1
+                        valid_block = np.zeros((250, 17), dtype=np.float32)
+                        valid_block[:, 15] = np.arange(1, 251, dtype=np.float32)
+                        valid_block[:, 16] = 1.0
+                        logger.step({uhc.PORT_IN: valid_block})
+                        ctrl._on_watchdog_tick()
+                        self.assertTrue(scope.start_enabled)
+
+                        # 3. Once the last valid scan goes stale, fresh placeholders MUST disable Start again
+                        fake_now[0] += uhc.ProtocolController.LIVE_GATE_MAX_FRAME_AGE_S + 0.25
+                        logger.step({uhc.PORT_IN: placeholder})
+                        ctrl._on_watchdog_tick()
+                        self.assertFalse(scope.start_enabled)
+                        ctrl.trigger_protocol()
+                        self.assertFalse(ctrl._protocol_active)
+                        self.assertIsNone(scope.started_label)
+                    finally:
+                        ctrl.stop_timers()
             finally:
                 logger.close()
 

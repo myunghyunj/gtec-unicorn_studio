@@ -87,6 +87,7 @@ jobs:
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
+          QT_QPA_FONTDIR: C:\Windows\Fonts
           PYTHONUTF8: "1"
         run: |
           uv python install 3.12

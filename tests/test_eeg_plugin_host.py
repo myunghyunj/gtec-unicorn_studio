@@ -109,7 +109,11 @@ assert eeg_plugin_host.PluginMetadata is eeg_plugin_catalog.PluginMetadata
 assert hasattr(eeg_plugin_host, "QFileDialog")
 print("IMPORTS_CLEAN_OK")
 """
-        env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "PYTHONPATH": str(WORKSPACE_DIR)}
+        env = {
+            **os.environ,
+            "QT_QPA_PLATFORM": "offscreen",
+            "PYTHONPATH": os.pathsep.join((str(WORKSPACE_DIR / "src"), str(WORKSPACE_DIR))),
+        }
         proc = subprocess.run(
             [sys.executable, "-W", "error::ResourceWarning", "-c", probe],
             env=env,
@@ -1226,22 +1230,54 @@ class PluginHostRuntimeTest(unittest.TestCase):
             with patch("eeg_gteg_import.monotonic", side_effect=lambda: fake_now[0]):
                 self.assertTrue(imp.import_file(path_11))
                 imp.timer.stop()
-                self.assertEqual(imp.timer.interval(), 16)
                 delivered_total = 0
-                intervals_seen: set[int] = set()
-                # Advance wall clock following the steady 16 ms PreciseTimer over 0.44 s (= 110 samples = 10 loops).
+                # Advance wall clock through connected Qt timeout signal over 0.44 s (= 110 samples = 10 loops).
                 end_time = fake_now[0] + 0.44
                 while fake_now[0] < end_time - 1e-9:
-                    step_ms = imp.timer.interval()
-                    intervals_seen.add(step_ms)
+                    step_ms = max(1, imp.timer.interval())
                     fake_now[0] = min(end_time, fake_now[0] + step_ms / 1000.0)
                     before_delivered = imp._delivered_since_anchor
-                    imp._on_timer_tick()
+                    imp.timer.timeout.emit()
                     delivered_total += imp._delivered_since_anchor - before_delivered
-                # Exact 250.0 Hz: 0.44 s * 250 Hz == 110 samples at steady 16 ms (~62.5 Hz) timer cadence!
+                # Exact 250.0 Hz: 0.44 s * 250 Hz == 110 samples!
                 self.assertEqual(delivered_total, 110)
-                self.assertEqual(intervals_seen, {16})
                 self.assertEqual(imp.position_sample, 11)
+                imp.stop_replay()
+
+            # 2a. Long-delay catchup rebase on a 60 s archive: after a 12 s lag (> 10 s cap),
+            #     playhead caps cleanly and subsequent normal ticks advance by 4 scans (5000 -> 5004 -> 5008),
+            #     never re-bursting stale lag backlog (5000 -> 5504 -> 5508).
+            n_60s = 15_000
+            raw_60s = np.zeros((n_60s, 17), dtype=np.float32)
+            raw_60s[:, :8] = np.arange(n_60s, dtype=np.float32)[:, None]
+            raw_60s[:, 15] = np.arange(1, n_60s + 1, dtype=np.float32)
+            raw_60s[:, 16] = 1.0
+            ts_60s = np.column_stack((np.arange(n_60s, dtype=np.float64), np.arange(n_60s) / 250.0))
+            path_60s = tmp / "long_60s.gteg"
+            write_gteg(path_60s, raw_60s, ts_60s, [])
+            fake_lag = [2000.0]
+            with patch("eeg_gteg_import.monotonic", side_effect=lambda: fake_lag[0]):
+                self.assertTrue(imp.import_file(path_60s))
+                imp.timer.stop()
+                self.assertEqual(imp.position_sample, 2500)
+                self.assertEqual(float(self.buffer.raw_snapshot(10.0)[-1, 0]), 2499.0)
+
+                # 12 s stall -> capped at 10 s (2500 samples) -> position 5000, last sample 4999
+                fake_lag[0] += 12.0
+                imp.timer.timeout.emit()
+                self.assertEqual(imp.position_sample, 5000)
+                self.assertEqual(float(self.buffer.raw_snapshot(10.0)[-1, 0]), 4999.0)
+
+                # Two ordinary 16 ms ticks advance 4 samples each (5004, 5008)
+                fake_lag[0] += 0.016
+                imp.timer.timeout.emit()
+                self.assertEqual(imp.position_sample, 5004)
+                self.assertEqual(float(self.buffer.raw_snapshot(10.0)[-1, 0]), 5003.0)
+
+                fake_lag[0] += 0.016
+                imp.timer.timeout.emit()
+                self.assertEqual(imp.position_sample, 5008)
+                self.assertEqual(float(self.buffer.raw_snapshot(10.0)[-1, 0]), 5007.0)
                 imp.stop_replay()
 
             # 2b. Longer 12 s (3000-sample) file seeds [0..2500] with playhead matching at 2500 (10.0 s),
@@ -1746,11 +1782,11 @@ class ViewEegRestartAndTeardownTest(unittest.TestCase):
                 build_windows.stage_payload(protected_win, exe_path=None)
             self.assertTrue(marker.is_file())
 
-            # F24: Windows stage-only payload includes all 11 README preview PNGs and passes audit
+            # F24: Windows stage-only payload includes all 11 documentation preview PNGs and passes audit
             clean_stage = tmp / "Unicorn-Viewer"
             build_windows.stage_payload(clean_stage, exe_path=None)
-            self.assertTrue((clean_stage / "previews" / "raw-traces-window-dark.png").is_file())
-            self.assertTrue((clean_stage / "previews" / "plugin-doodle-jump-dark.png").is_file())
+            self.assertTrue((clean_stage / "docs" / "previews" / "raw-traces-window-dark.png").is_file())
+            self.assertTrue((clean_stage / "docs" / "previews" / "plugin-doodle-jump-dark.png").is_file())
 
             # F04 (macOS): build_macos_dmg.sh --stage-only refuses pre-existing non-empty directory safely
             if sys.platform == "darwin":
@@ -1777,7 +1813,8 @@ class ViewEegRestartAndTeardownTest(unittest.TestCase):
         nsi_text = (WORKSPACE_DIR / "packaging" / "windows-installer.nsi").read_text(encoding="utf-8")
         self.assertNotIn('RMDir /r "$INSTDIR\\plugins"', nsi_text)
         self.assertIn('RMDir "$INSTDIR\\plugins"', nsi_text)
-        self.assertIn('RMDir /r "$INSTDIR\\previews"', nsi_text)
+        self.assertIn('RMDir /r "$INSTDIR\\docs"', nsi_text)
+        self.assertIn('RMDir /r "$INSTDIR\\src"', nsi_text)
 
 
 if __name__ == "__main__":

@@ -109,7 +109,11 @@ def _version_key(value: str) -> tuple[int, int, int, int, int] | None:
 
 
 def _pyproject_version(repo_root: Path | None = None) -> str | None:
-    root = Path(__file__).resolve().parent if repo_root is None else Path(repo_root)
+    if repo_root is None:
+        here = Path(__file__).resolve().parent
+        root = here.parent if here.name == "src" and (here.parent / "pyproject.toml").is_file() else here
+    else:
+        root = Path(repo_root)
     pyproject = root / "pyproject.toml"
     if not pyproject.is_file():
         return None

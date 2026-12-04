@@ -903,6 +903,8 @@ class CsvRecordSink(gp.INode):
         self._written_samples = 0
         self._queued_samples = 0
         self._error: str = ""
+        self._timeout_error: str = ""
+        self._shutdown_timeout_s: float = 5.0
         self._reset_stream_state()
 
     def _reset_stream_state(self) -> None:
@@ -931,7 +933,7 @@ class CsvRecordSink(gp.INode):
     @property
     def error(self) -> str:
         with self._lock:
-            return self._error
+            return self._error or self._timeout_error
 
     def _reserve_unique_file(self):
         parent = self.base_path.parent
@@ -1102,9 +1104,10 @@ class CsvRecordSink(gp.INode):
         self._file_handle.flush()
 
     def _close_file(self) -> None:
-        fh = self._file_handle
-        self._file_handle = None
-        self._header_written = False
+        with self._lock:
+            fh = self._file_handle
+            self._file_handle = None
+            self._header_written = False
         if fh is not None:
             try:
                 fh.close()
@@ -1152,9 +1155,12 @@ class CsvRecordSink(gp.INode):
 
     def start(self) -> None:
         with self._lock:
+            if self._worker_thread is not None and self._worker_thread.is_alive():
+                raise RuntimeError("CSV recorder worker is still flushing a previous session.")
             self._written_samples = 0
             self._queued_samples = 0
             self._error = ""
+            self._timeout_error = ""
             self._file_queue = Queue(maxsize=self.queue_maxsize)
             self._stop_event.clear()
             self._reset_stream_state()
@@ -1195,6 +1201,8 @@ class CsvRecordSink(gp.INode):
         err = self.error
         if err:
             raise OSError(err)
+        if self._stop_event.is_set():
+            raise OSError("CSV recorder is already stopped.")
         eeg, aux = _prepare_frame(data["eeg"], data["telemetry"])
         if not len(eeg):
             return {}
@@ -1218,21 +1226,24 @@ class CsvRecordSink(gp.INode):
             self._file_queue.put_nowait(_DISPATCH_STOP)
         except Full:
             pass
-        thread = self._worker_thread
-        self._worker_thread = None
+        with self._lock:
+            thread = self._worker_thread
         worker_still_alive = False
         if thread is not None:
-            thread.join(timeout=5.0)
+            thread.join(timeout=float(self._shutdown_timeout_s))
             worker_still_alive = thread.is_alive()
         if worker_still_alive:
             with self._lock:
                 remaining = max(0, self._queued_samples - self._written_samples)
-                if not self._error:
-                    self._error = (
-                        f"CSV shutdown timed out after {self._written_samples} scans "
-                        f"({remaining} queued scans still flushing)."
-                    )
+                self._timeout_error = (
+                    f"CSV shutdown timed out after {self._written_samples} scans "
+                    f"({remaining} queued scans still flushing)."
+                )
         else:
+            with self._lock:
+                if self._worker_thread is thread:
+                    self._worker_thread = None
+                self._timeout_error = ""
             self._close_file()
         super().stop()
         err = self.error

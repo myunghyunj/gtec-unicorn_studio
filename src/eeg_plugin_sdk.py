@@ -40,6 +40,11 @@ if TYPE_CHECKING:
     )
 
 _SDK_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = (
+    _SDK_DIR.parent
+    if _SDK_DIR.name == "src" and (_SDK_DIR.parent / "plugins").is_dir()
+    else _SDK_DIR
+)
 if str(_SDK_DIR) not in sys.path:
     sys.path.insert(0, str(_SDK_DIR))
 
@@ -117,7 +122,7 @@ def discover_plugin_catalog(
 ) -> tuple[PluginMetadata, ...]:
     """Scan `<dir>/<pkg>/plugin.json`, `<dir>/*.py`, and legacy `*_plugin.py` with zero imports."""
     found = _catalog_discover(
-        base_dir=(base_dir or _SDK_DIR), extra_dirs=extra_dirs, env_dirs=env_dirs,
+        base_dir=(base_dir or _REPO_ROOT), extra_dirs=extra_dirs, env_dirs=env_dirs,
         reserved_shortcuts=reserved_shortcuts, normalize_shortcut=normalize_shortcut,
     )
     return tuple(_to_sdk_metadata(m) for m in found)
@@ -128,7 +133,7 @@ _SDK_LOAD_WALL_NS: int = time.time_ns()
 
 
 def _get_sdk_loader(base_dir: Optional[Path] = None) -> PluginModuleLoader:
-    root = (base_dir or _SDK_DIR).expanduser().resolve()
+    root = (base_dir or _REPO_ROOT).expanduser().resolve()
     loader = _SDK_LOADERS.get(root)
     if loader is None:
         loader = PluginModuleLoader(base_dir=root)

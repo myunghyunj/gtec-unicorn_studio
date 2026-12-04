@@ -18,6 +18,10 @@ import sysconfig
 import tempfile
 from threading import Event
 
+_SRC_DIR = Path(__file__).resolve().parent / "src"
+if _SRC_DIR.is_dir() and str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
 HYBRID_BLACK_SAMPLING_RATE = 250.0
 _plugin_directory = None
 _qt_runtime_cache: dict[str, object] = {}
@@ -85,6 +89,14 @@ class _MacQtPluginFinder:
 
 if sys.platform == "darwin" and not os.environ.get("QT_PLUGIN_PATH") and "PySide6" not in sys.modules:
     sys.meta_path.insert(0, _MacQtPluginFinder())
+elif (
+    sys.platform == "win32"
+    and os.environ.get("QT_QPA_PLATFORM") == "offscreen"
+    and not os.environ.get("QT_QPA_FONTDIR")
+):
+    _win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    if _win_fonts.is_dir():
+        os.environ["QT_QPA_FONTDIR"] = str(_win_fonts)
 
 
 def headset_read_failed(entry):

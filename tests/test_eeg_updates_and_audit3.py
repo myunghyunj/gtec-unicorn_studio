@@ -36,23 +36,38 @@ class UpdatesColormapAndThirdAuditTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_matlab_jet_spectrum_colormap_exact_endpoints_and_midpoint(self) -> None:
+    def test_matlab_jet_spectrum_colormap_is_default_256_entry_map(self) -> None:
         self.assertEqual(DEFAULT_SPECTROGRAM_MAP, MATLAB_JET_MAP)
-        cmap = spectrogram_colormap(MATLAB_JET_MAP)
-        # MATLAB jet(256): index 0 is [0, 0, 131] (#000083), midpoint ~ #80ff80, index 255 is [128, 0, 0] (#800000)
-        self.assertEqual(cmap.mapToQColor(0.0).name(), "#000083")
-        self.assertEqual(cmap.mapToQColor(1.0).name(), "#800000")
-        mid = cmap.mapToQColor(0.5)
-        self.assertEqual(mid.green(), 255)
-        self.assertTrue(120 <= mid.red() <= 136)
-        self.assertTrue(120 <= mid.blue() <= 136)
+        lut = spectrogram_colormap(MATLAB_JET_MAP).getLookupTable(nPts=256, alpha=False)
+        self.assertEqual(lut.shape, (256, 3))
 
     def test_mac_combobox_popup_width_prevents_item_text_clipping(self) -> None:
+        from PySide6.QtGui import QFontMetricsF
+
         combo = MacComboBox()
-        combo.addItems(["System", "Light", "Dark"])
+        long_option = "Unicorn Suite Band Power Preset (50/60 Hz Analysis)"
+        combo.addItems(["System", "MATLAB · Jet (Spectrum)", long_option])
         combo.resize(70, 28)
-        min_popup_w = combo._minimum_popup_width()
-        self.assertGreaterEqual(min_popup_w, 95)
+        combo.show()
+        self.app.processEvents()
+        try:
+            combo.showPopup()
+            self.app.processEvents()
+            view = combo.view()
+            self.assertIsNotNone(view)
+            assert view is not None
+            self.assertTrue(view.isVisible(), "MacComboBox.showPopup() did not open the popup view")
+            widest_text = QFontMetricsF(view.font()).horizontalAdvance(long_option)
+            self.assertGreaterEqual(
+                view.viewport().width(),
+                widest_text,
+                f"Popup viewport clipped long item ({view.viewport().width()} < {widest_text:.1f})",
+            )
+            self.assertGreaterEqual(view.width(), combo._minimum_popup_width())
+        finally:
+            combo.hidePopup()
+            combo.close()
+            combo.deleteLater()
 
     def test_release_selection_os_cpu_guard_and_note_summarizer(self) -> None:
         notes_md = """
@@ -205,18 +220,45 @@ class UpdatesColormapAndThirdAuditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
 
-            # 1. Permuted Fz <-> Oz in .gteg preserves true electrode identity in offline import & round-trip
+            # 1. Permuted EEG & telemetry in .gteg preserve true electrode/sensor identity across import -> re-export
             n = 500
             t = np.arange(n, dtype=np.float64) / 250.0
-            raw = np.zeros((n, 17), dtype=np.float32)
-            # Put Oz (100 uV) in col 0 and Fz (1 uV) in col 6 with swapped manifest labels!
-            raw[:, 0] = (100.0 * np.sin(2.0 * np.pi * 10.0 * t)).astype(np.float32)
-            raw[:, 6] = (1.0 * np.sin(2.0 * np.pi * 10.0 * t)).astype(np.float32)
-            raw[:, 15] = np.arange(1, n + 1, dtype=np.float32)
-            raw[:, 16] = 1.0
+            canonical_eeg = ("Fz", "C3", "Cz", "C4", "Pz", "PO7", "Oz", "PO8")
+            canonical_tel = (
+                "accel_x_g", "accel_y_g", "accel_z_g",
+                "gyro_x_dps", "gyro_y_dps", "gyro_z_dps",
+                "battery_pct", "counter", "validation",
+            )
+            expected_by_label: dict[str, np.ndarray] = {}
+            for idx, ch in enumerate(canonical_eeg):
+                amp = 10.0 * (idx + 1)
+                freq = 4.0 + idx * 1.5
+                expected_by_label[ch] = (amp * np.sin(2.0 * np.pi * freq * t) + 100.0 * (idx + 1)).astype(np.float32)
+            expected_by_label["accel_x_g"] = np.full(n, 0.125, dtype=np.float32)
+            expected_by_label["accel_y_g"] = np.full(n, -0.25, dtype=np.float32)
+            expected_by_label["accel_z_g"] = np.full(n, 0.995, dtype=np.float32)
+            expected_by_label["gyro_x_dps"] = np.full(n, 1.5, dtype=np.float32)
+            expected_by_label["gyro_y_dps"] = np.full(n, -2.5, dtype=np.float32)
+            expected_by_label["gyro_z_dps"] = np.full(n, 3.25, dtype=np.float32)
+            expected_by_label["battery_pct"] = np.full(n, 87.5, dtype=np.float32)
+            expected_by_label["counter"] = np.arange(1, n + 1, dtype=np.float32)
+            expected_by_label["validation"] = np.ones(n, dtype=np.float32)
+
+            swapped_montage = ["Oz", "C4", "PO7", "Fz", "PO8", "Cz", "C3", "Pz"]
+            swapped_tel_aliases = [
+                "gyro_z", "accel_y", "battery_pct", "accel_z", "gyro_x",
+                "validation", "accel_x", "gyro_y", "counter",
+            ]
+            alias_to_canon = {
+                "accel_x": "accel_x_g", "accel_y": "accel_y_g", "accel_z": "accel_z_g",
+                "gyro_x": "gyro_x_dps", "gyro_y": "gyro_y_dps", "gyro_z": "gyro_z_dps",
+                "battery_pct": "battery_pct", "counter": "counter", "validation": "validation",
+            }
+            swapped_channels = [*swapped_montage, *swapped_tel_aliases]
+            raw = np.column_stack(
+                [expected_by_label[alias_to_canon.get(lbl, lbl)] for lbl in swapped_channels]
+            ).astype(np.float32)
             ts = np.column_stack([np.arange(n, dtype=np.float64), 10.0 + t])
-            swapped_montage = ["Oz", "C3", "Cz", "C4", "Pz", "PO7", "Fz", "PO8"]
-            swapped_channels = [*swapped_montage, "accel_x", "accel_y", "accel_z", "gyro_x", "gyro_y", "gyro_z", "battery_pct", "counter", "validation"]
             perm_gteg = td_path / "permuted.gteg"
             write_gteg(
                 perm_gteg,
@@ -228,42 +270,122 @@ class UpdatesColormapAndThirdAuditTests(unittest.TestCase):
             )
             imp_dir = import_gteg_to_run_dir(perm_gteg, td_path / "imp_run")
             loaded_df = auc.load_raw_eeg_csv(imp_dir / "raw_eeg.csv")
-            self.assertLess(float(np.ptp(loaded_df["Fz_uV"])), 5.0)
-            self.assertGreater(float(np.ptp(loaded_df["Oz_uV"])), 150.0)
-            # Extra attachment survives run-dir export round-trip
+            for ch in canonical_eeg:
+                np.testing.assert_allclose(loaded_df[f"{ch}_uV"], expected_by_label[ch], rtol=1e-5, atol=1e-4)
+            # Re-exported archive preserves all 8 EEG + 9 telemetry columns under their declared labels + attachment
             rt_gteg = export_run_dir_to_gteg(imp_dir, td_path / "roundtrip.gteg")
             rt_session = read_gteg(rt_gteg, verify_checksums=True)
             self.assertEqual(rt_session.extra_members.get("reference.csv"), b"col_a,col_b\n1,2\n")
+            rt_col_by_label = {lbl: idx for idx, lbl in enumerate(rt_session.channel_names)}
+            self.assertEqual(set(rt_col_by_label), set(expected_by_label))
+            for lbl, expected_col in expected_by_label.items():
+                np.testing.assert_allclose(
+                    rt_session.raw_eeg[:, rt_col_by_label[lbl]],
+                    expected_col,
+                    rtol=1e-5,
+                    atol=1e-4,
+                    err_msg=f"Re-exported column mismatch for declared channel {lbl!r}",
+                )
 
-            # 1b. Flatline EC2 block fails overall_hardware_check_ready even when EO1/EC1/EO2 are clean
-            n60 = 15_000
-            t60 = np.arange(n60, dtype=np.float64) / 250.0
-            raw60 = np.zeros((n60, 17), dtype=np.float32)
-            for col in range(8):
-                raw60[:, col] = (15.0 * np.sin(2.0 * np.pi * 10.0 * t60)).astype(np.float32)
-            raw60[11_250:, 6] = 0.0  # Oz flatline throughout EC2
-            raw60[:, 15] = np.arange(1, n60 + 1, dtype=np.float32)
-            raw60[:, 16] = 1.0
-            ts60 = np.column_stack([np.arange(n60, dtype=np.float64), 200.0 + t60])
-            ev60 = [
-                {"event_id": 1, "phase": "EYES_OPEN_1_START", "condition": "EO", "block_index": 1, "scheduled_elapsed_s": 0.0, "actual_elapsed_s": 0.0, "mono_s": 200.0, "wall_utc_iso": "2026-12-04T00:00:00Z", "sample_index": 0, "hardware_counter": 1},
-                {"event_id": 2, "phase": "EYES_CLOSED_1_START", "condition": "EC", "block_index": 2, "scheduled_elapsed_s": 15.0, "actual_elapsed_s": 15.0, "mono_s": 215.0, "wall_utc_iso": "2026-12-04T00:00:15Z", "sample_index": 3750, "hardware_counter": 3751},
-                {"event_id": 3, "phase": "EYES_OPEN_2_START", "condition": "EO", "block_index": 3, "scheduled_elapsed_s": 30.0, "actual_elapsed_s": 30.0, "mono_s": 230.0, "wall_utc_iso": "2026-12-04T00:00:30Z", "sample_index": 7500, "hardware_counter": 7501},
-                {"event_id": 4, "phase": "EYES_CLOSED_2_START", "condition": "EC", "block_index": 4, "scheduled_elapsed_s": 45.0, "actual_elapsed_s": 45.0, "mono_s": 245.0, "wall_utc_iso": "2026-12-04T00:00:45Z", "sample_index": 11_250, "hardware_counter": 11_251},
-                {"event_id": 5, "phase": "PROTOCOL_END", "condition": "POST", "block_index": 5, "scheduled_elapsed_s": 60.0, "actual_elapsed_s": 60.0, "mono_s": 260.0, "wall_utc_iso": "2026-12-04T00:01:00Z", "sample_index": 15_000, "hardware_counter": 15_000},
-            ]
-            flat_ec2_gteg = td_path / "flat_ec2.gteg"
-            write_gteg(flat_ec2_gteg, raw60, ts60, ev60, manifest_extra={"local_mac_bluetooth": True, "source_mode": "live_bluetooth"})
-            flat_res = auc.analyze_gteg_file(flat_ec2_gteg, out_dir=td_path / "flat_ec2_out", render_mp4=False)
-            self.assertFalse(flat_res["verdicts"]["overall_hardware_check_ready"])
+            # 1b. Paired direct-source Mac run: healthy -> ready=True; flat Oz during EC2 ONLY -> ready=False
+            def _make_direct_mac_run(run_dir: Path, *, flat_ec2_oz: bool) -> dict[str, object]:
+                import json
+
+                run_dir.mkdir(parents=True, exist_ok=True)
+                n60 = 15_000
+                t60 = np.arange(n60, dtype=np.float64) / 250.0
+                eeg60 = np.zeros((n60, 8), dtype=np.float32)
+                for col in range(8):
+                    eeg60[:, col] = (15.0 * np.sin(2.0 * np.pi * 10.0 * t60) + 1000.0).astype(np.float32)
+                if flat_ec2_oz:
+                    eeg60[11_250:, 6] = 0.0  # Change ONLY Oz during EC2
+                with (run_dir / "raw_eeg.csv").open("w", encoding="utf-8", newline="") as fh:
+                    fh.write(",".join(auc.RAW_CSV_COLUMNS) + "\n")
+                    for i in range(n60):
+                        fid = i // 10
+                        fmono = 200.0 + ((fid + 1) * 10) / 250.0
+                        vals = [f"{float(eeg60[i, c]):.6g}" for c in range(8)]
+                        fh.write(
+                            f"{i},{fid},{fmono:.6f},2026-12-04T00:00:00.000+00:00,"
+                            f"{','.join(vals)},0,0,1,0,0,0,90,{i + 1},1\n"
+                        )
+                with (run_dir / "events.csv").open("w", encoding="utf-8", newline="") as fh:
+                    w = csv.writer(fh)
+                    w.writerow(auc.EVENTS_CSV_COLUMNS)
+                    for row in (
+                        [1, "EYES_OPEN_1_START", "EO", 1, "0.000", "0.000000", "200.000000", "2026-12-04T00:00:00Z", 0, 1, "", ""],
+                        [2, "EYES_CLOSED_1_START", "EC", 2, "15.000", "15.000000", "215.000000", "2026-12-04T00:00:15Z", 3750, 3751, "", ""],
+                        [3, "EYES_OPEN_2_START", "EO", 3, "30.000", "30.000000", "230.000000", "2026-12-04T00:00:30Z", 7500, 7501, "", ""],
+                        [4, "EYES_CLOSED_2_START", "EC", 4, "45.000", "45.000000", "245.000000", "2026-12-04T00:00:45Z", 11250, 11251, "", ""],
+                        [5, "PROTOCOL_END", "POST", 5, "60.000", "60.000000", "260.000000", "2026-12-04T00:01:00Z", 15000, 15000, "", ""],
+                    ):
+                        w.writerow(row)
+                meta = {
+                    "schema_version": "1.0",
+                    "run_info": {"run_id": run_dir.name, "run_dir": str(run_dir)},
+                    "environment": {"os": "Darwin", "macos_version": "15.1", "arch": "arm64"},
+                    "device": {
+                        "source_type": "gp.HybridBlack",
+                        "local_mac_bluetooth": True,
+                        "serial_number": "UN-2026.08.05",
+                        "adc_range_from_device": True,
+                        "channels": [
+                            {"index": c, "label": lbl, "range": [-750000.0, 750000.0]}
+                            for c, lbl in enumerate(auc.EEG_LABELS)
+                        ],
+                    },
+                    "acquisition_config": {"test_signal": False, "exclude_transition_s": 2.0},
+                    "stage_status": {"failed_stage": None, "protocol_completed": True},
+                }
+                (run_dir / "metadata_qc.json").write_text(json.dumps(meta), encoding="utf-8")
+                return auc.analyze_run_dir(run_dir, render_mp4=False)
+
+            healthy_res = _make_direct_mac_run(td_path / "direct_healthy", flat_ec2_oz=False)
+            self.assertEqual(healthy_res["verdicts"]["direct_mac_acquisition"], "PASS")
+            self.assertEqual(healthy_res["verdicts"]["stream_signal_qc"], "PASS")
+            self.assertEqual(healthy_res["verdicts"]["posterior_channels_usable"]["Oz"], "USABLE")
+            self.assertTrue(healthy_res["verdicts"]["overall_hardware_check_ready"])
+
+            flat_res = _make_direct_mac_run(td_path / "direct_flat_ec2", flat_ec2_oz=True)
+            self.assertEqual(flat_res["verdicts"]["direct_mac_acquisition"], "PASS")
+            self.assertEqual(flat_res["verdicts"]["stream_signal_qc"], "PASS")
             self.assertEqual(flat_res["verdicts"]["posterior_channels_usable"]["Oz"], "FLAT")
+            self.assertFalse(flat_res["verdicts"]["overall_hardware_check_ready"])
 
-            # 2. Two CsvRecordSink writers started simultaneously never overwrite each other; underrun Time is NaN
+            # 2. Two CsvRecordSink writers contending concurrently at the exact same millisecond never collide;
+            #    underrun Time is NaN
+            import datetime as _dt
+            import threading
+
             base_csv = td_path / "same_ms.csv"
             s1 = CsvRecordSink(base_csv, sample_rate=250.0, raw=True, notch="off")
             s2 = CsvRecordSink(base_csv, sample_rate=250.0, raw=True, notch="off")
-            s1.start()
-            s2.start()
+
+            class _FrozenDateTime(_dt.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return cls(2026, 12, 4, 12, 0, 0, 123000)
+
+            barrier = threading.Barrier(2)
+            start_errors: list[BaseException] = []
+
+            def _start_sink(sink_obj: CsvRecordSink) -> None:
+                try:
+                    barrier.wait(timeout=2.0)
+                    sink_obj.start()
+                except BaseException as exc:  # noqa: BLE001
+                    start_errors.append(exc)
+
+            with patch("eeg_stream.datetime", _FrozenDateTime):
+                t1 = threading.Thread(target=_start_sink, args=(s1,))
+                t2 = threading.Thread(target=_start_sink, args=(s2,))
+                t1.start()
+                t2.start()
+                t1.join(timeout=5.0)
+                t2.join(timeout=5.0)
+            self.assertEqual(start_errors, [])
+            self.assertIsNotNone(s1.file_path)
+            self.assertIsNotNone(s2.file_path)
             self.assertNotEqual(s1.file_path, s2.file_path)
             # Feed counter=100, two underruns (0, 0), then counter=101, 102 -> monotonic 0.0, nan, nan, 0.004, 0.008
             aux_u = np.zeros((5, 9), dtype=np.float64)

@@ -38,7 +38,15 @@ from typing import Any
 
 import numpy as np
 
-_REPO_DIR = Path(__file__).resolve().parent
+_SRC_DIR = Path(__file__).resolve().parent
+_REPO_DIR = (
+    _SRC_DIR.parent
+    if _SRC_DIR.name == "src" and ((_SRC_DIR.parent / "plugins").is_dir() or (_SRC_DIR.parent / "view_eeg.py").is_file())
+    else _SRC_DIR
+)
+for _p in (_SRC_DIR, _REPO_DIR):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 try:
     from eeg_nf_dsp import (

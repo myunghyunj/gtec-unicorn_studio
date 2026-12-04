@@ -18,12 +18,16 @@ class SpectrogramColorTests(unittest.TestCase):
     def test_default_parula_keeps_dark_low_power_and_yellow_high_power(self):
         self.assertEqual(SPECTROGRAM_MAPS[0], DEFAULT_SPECTROGRAM_MAP)
         self.assertEqual(DEFAULT_SPECTROGRAM_MAP, MATLAB_JET_MAP)
-        jet_colors = spectrogram_colormap(DEFAULT_SPECTROGRAM_MAP).getLookupTable(
-            nPts=9, alpha=False,
+        # Verify all 256 entries against the independent MATLAB jet(256) piecewise-linear definition
+        jet_256 = spectrogram_colormap(DEFAULT_SPECTROGRAM_MAP).getLookupTable(
+            nPts=256, alpha=False,
         )
-        np.testing.assert_array_equal(jet_colors[[0, 4, 8]], [
-            [0, 0, 131], [129, 255, 126], [128, 0, 0],
-        ])
+        k = np.arange(256, dtype=np.float64)
+        ref_r = np.clip(np.minimum((k - 95.0) / 64.0, (287.0 - k) / 64.0), 0.0, 1.0)
+        ref_g = np.clip(np.minimum((k - 31.0) / 64.0, (223.0 - k) / 64.0), 0.0, 1.0)
+        ref_b = np.clip(np.minimum((k + 33.0) / 64.0, (159.0 - k) / 64.0), 0.0, 1.0)
+        expected_jet_256 = np.floor(255.0 * np.column_stack((ref_r, ref_g, ref_b)) + 0.5).astype(np.uint8)
+        np.testing.assert_array_equal(jet_256, expected_jet_256)
         parula_colors = spectrogram_colormap(PARULA_SPECTROGRAM_MAP).getLookupTable(
             nPts=9, alpha=False,
         )
@@ -88,7 +92,7 @@ class SpectrogramColorTests(unittest.TestCase):
                 source.write_bytes(payload)
                 with warnings.catch_warnings():
                     warnings.simplefilter("error")
-                    with self.assertRaisesRegex(ValueError, "The RGB CSV is empty."):
+                    with self.assertRaisesRegex(ValueError, r"(?i)empty"):
                         load_matlab_rgb_csv(source)
             source.write_bytes(b"\xff\xfe\x00\x80")
             with self.assertRaises(ValueError):

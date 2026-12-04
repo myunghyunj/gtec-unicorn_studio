@@ -37,6 +37,16 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from scipy import signal
 
+_SRC_DIR = Path(__file__).resolve().parent
+_REPO_DIR = (
+    _SRC_DIR.parent
+    if _SRC_DIR.name == "src" and ((_SRC_DIR.parent / "pyproject.toml").is_file() or (_SRC_DIR.parent / "view_eeg.py").is_file())
+    else _SRC_DIR
+)
+for _p in (_SRC_DIR, _REPO_DIR):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
 # ---------------------------------------------------------------------------
 # Authoritative Constants (matching process_plan.md & lsl_oz.py verbatim)
 # ---------------------------------------------------------------------------
@@ -816,10 +826,23 @@ def build_protocol_blocks(
         len(blocks) == len(ORDERED_BLOCKS)
         and all((b.s_end - b.s_excluded_end) >= WIN_SAMPLES for b in blocks)
     )
+    blocks_in_expected_order = (
+        tuple(b.label for b in blocks) == tuple(ORDERED_BLOCKS)
+        and all(
+            blocks[i].s_start <= blocks[i].s_end <= blocks[i + 1].s_start
+            for i in range(len(blocks) - 1)
+        )
+    )
+    end_closes_protocol = (
+        bool(end_markers)
+        and protocol_events[-1].phase == "PROTOCOL_END"
+        and end_markers[-1].resolved_row_idx >= blocks[-1].s_excluded_end + WIN_SAMPLES
+    )
     protocol_completed = bool(
-        all(lbl in seen_labels for lbl in ORDERED_BLOCKS)
+        blocks_in_expected_order
         and all_blocks_have_window_span
         and has_end
+        and end_closes_protocol
         and not has_aborted
     )
     return blocks, (protocol_start, protocol_end), protocol_completed, has_aborted
@@ -3892,9 +3915,15 @@ def analyze_run_dir(
 
     # 6. Verdicts (separate capture provenance from signal transport QC; neutral wrt alpha change)
     qc_for_verdict = qc_protocol if qc_protocol.get("n_samples", 0) > 0 else qc_full
-    existing_failed_stage = metadata.get("stage_status", {}).get("failed_stage")
+    stage_status_meta = metadata.get("stage_status") or {}
+    existing_failed_stage = stage_status_meta.get("failed_stage")
+    existing_error_type = stage_status_meta.get("error_type")
+    hardware_stage_failed = (
+        existing_failed_stage is not None
+        and existing_error_type != "ProtocolAborted"
+    )
     stream_qc_ok = (
-        existing_failed_stage is None
+        not hardware_stage_failed
         and qc_full.get("n_samples", 0) > 0
         and qc_for_verdict.get("rate_verdict") != "FAIL"
         and qc_for_verdict.get("counter_verdict") != "FAIL"
@@ -3903,8 +3932,18 @@ def analyze_run_dir(
     run_info_meta = metadata.get("run_info") or {}
     dev_meta = metadata.get("device") or {}
     acq_meta = metadata.get("acquisition_config") or {}
+    env_meta = metadata.get("environment") or {}
     is_replay_import = bool(run_info_meta.get("is_replay_import"))
     local_mac_bt = dev_meta.get("local_mac_bluetooth") is True
+    env_os_tokens = [
+        str(env_meta.get(k) or "").strip().lower()
+        for k in ("os", "platform", "system", "sys_platform")
+        if str(env_meta.get(k) or "").strip()
+    ]
+    env_declares_non_mac = any(
+        not (tok.startswith("darwin") or "macos" in tok or tok.startswith("mac"))
+        for tok in env_os_tokens
+    )
     raw_src_mode = (
         metadata.get("source_mode")
         or run_info_meta.get("source_mode")
@@ -3917,6 +3956,7 @@ def analyze_run_dir(
     )
     is_direct_mac_provenance = bool(
         local_mac_bt
+        and not env_declares_non_mac
         and not is_replay_import
         and eff_source_mode == "live_bluetooth"
         and not bool(acq_meta.get("test_signal"))
@@ -3928,7 +3968,16 @@ def analyze_run_dir(
         else (
             "archived_live_bluetooth_import"
             if (is_replay_import and eff_source_mode == "live_bluetooth")
-            else "non_direct_or_synthetic"
+            else (
+                "direct_non_mac_bluetooth"
+                if (
+                    env_declares_non_mac
+                    and not is_replay_import
+                    and eff_source_mode == "live_bluetooth"
+                    and not bool(acq_meta.get("test_signal"))
+                )
+                else "non_direct_or_synthetic"
+            )
         )
     )
     posterior_usable = {

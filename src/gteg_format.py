@@ -2204,18 +2204,24 @@ def _publish_staged_run_dir(stage_dir: Path, out_dir: Path, *, overwrite: bool) 
             os.rename(stage_dir, out_dir)
             return
         except OSError as exc:
-            if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+            if os.name != "nt" and exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
                 raise FileExistsError(
                     f"Destination run directory is not empty: {out_dir}"
                 ) from exc
-            # Windows cannot rename over an existing empty dir; rmdir only succeeds if still empty.
+            # Windows cannot rename over an existing empty dir (WinError 183 / EEXIST);
+            # rmdir only succeeds if out_dir is still empty.
             try:
                 os.rmdir(out_dir)
             except OSError as rm_exc:
                 raise FileExistsError(
                     f"Destination run directory is not empty: {out_dir}"
                 ) from rm_exc
-            os.rename(stage_dir, out_dir)
+            try:
+                os.rename(stage_dir, out_dir)
+            except OSError as ren_exc:
+                raise FileExistsError(
+                    f"Destination run directory already exists: {out_dir}"
+                ) from ren_exc
             return
 
     # overwrite=True on existing destination: swap atomically via sibling backup so zero stale files survive

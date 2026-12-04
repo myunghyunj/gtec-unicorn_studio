@@ -25,51 +25,52 @@ REPO = Path(__file__).resolve().parents[1]
 PE_MACHINE_AMD64 = 0x8664
 
 # Explicit, audited runtime allowlist (NEVER wildcard-copy repo root or subdirs).
+ALLOWLISTED_ROOT_PYTHON_MODULES = ("view_eeg.py",)
+
+ALLOWLISTED_SRC_MODULES = (
+    "src/analyze_unicorn_check.py",
+    "src/eeg_band_guide.py",
+    "src/eeg_band_panel.py",
+    "src/eeg_canvas.py",
+    "src/eeg_channel_dsp.py",
+    "src/eeg_colormaps.py",
+    "src/eeg_controls.py",
+    "src/eeg_cursor.py",
+    "src/eeg_detail.py",
+    "src/eeg_detail_widgets.py",
+    "src/eeg_glass.py",
+    "src/eeg_gteg_import.py",
+    "src/eeg_materials.py",
+    "src/eeg_montage.py",
+    "src/eeg_motion.py",
+    "src/eeg_nf_dsp.py",
+    "src/eeg_plugin_catalog.py",
+    "src/eeg_plugin_host.py",
+    "src/eeg_plugin_sdk.py",
+    "src/eeg_record_control.py",
+    "src/eeg_recording.py",
+    "src/eeg_spectrum.py",
+    "src/eeg_stream.py",
+    "src/eeg_toolbar.py",
+    "src/eeg_typography.py",
+    "src/eeg_updates.py",
+    "src/eeg_window.py",
+    "src/eeg_workspace_widgets.py",
+    "src/gteg_format.py",
+    "src/nf_doodle_engine.py",
+    "src/nf_doodle_plugin.py",
+    "src/nf_doodle_replay.py",
+    "src/unicorn_hardware_check.py",
+)
+
 ALLOWLISTED_PYTHON_MODULES = (
-    "analyze_unicorn_check.py",
-    "eeg_band_guide.py",
-    "eeg_band_panel.py",
-    "eeg_canvas.py",
-    "eeg_channel_dsp.py",
-    "eeg_colormaps.py",
-    "eeg_controls.py",
-    "eeg_cursor.py",
-    "eeg_detail.py",
-    "eeg_detail_widgets.py",
-    "eeg_glass.py",
-    "eeg_gteg_import.py",
-    "eeg_materials.py",
-    "eeg_montage.py",
-    "eeg_motion.py",
-    "eeg_nf_dsp.py",
-    "eeg_plugin_catalog.py",
-    "eeg_plugin_host.py",
-    "eeg_plugin_sdk.py",
-    "eeg_record_control.py",
-    "eeg_recording.py",
-    "eeg_spectrum.py",
-    "eeg_stream.py",
-    "eeg_toolbar.py",
-    "eeg_typography.py",
-    "eeg_updates.py",
-    "eeg_window.py",
-    "eeg_workspace_widgets.py",
-    "gteg_format.py",
-    "nf_doodle_engine.py",
-    "nf_doodle_plugin.py",
-    "nf_doodle_replay.py",
-    "unicorn_hardware_check.py",
-    "view_eeg.py",
+    *ALLOWLISTED_SRC_MODULES,
+    *ALLOWLISTED_ROOT_PYTHON_MODULES,
 )
 
 SHIPPED_COMMON_TOP_FILES = (
     "LICENSE",
-    "THIRD_PARTY_NOTICES.md",
     "README.md",
-    "PLUGIN_ARCHITECTURE.md",
-    "CUSTOM_PLUGINS.md",
-    "DOODLE_PLUGIN_SPEC.md",
-    "CONTRIBUTING.md",
     "pyproject.toml",
     "requirements.txt",
 )
@@ -80,18 +81,25 @@ SHIPPED_TOP_FILES = (
 )
 
 ALLOWLISTED_COMMON_NESTED_FILES = (
+    *ALLOWLISTED_SRC_MODULES,
     "assets/logo.png",
-    "previews/liquid-glass-inspector-dark.png",
-    "previews/liquid-glass-inspector.png",
-    "previews/liquid-glass-window-dark.png",
-    "previews/liquid-glass-window.png",
-    "previews/plugin-alpha-calm-dark.png",
-    "previews/plugin-alpha-calm-light.png",
-    "previews/plugin-doodle-jump-dark.png",
-    "previews/plugin-motor-node-calibrator-dark.png",
-    "previews/raw-traces-window-dark.png",
-    "previews/viewer-settings-dark.png",
-    "previews/viewer-settings-light.png",
+    "docs/CONTRIBUTING.md",
+    "docs/CUSTOM_PLUGINS.md",
+    "docs/DOODLE_PLUGIN_SPEC.md",
+    "docs/PLUGIN_ARCHITECTURE.md",
+    "docs/THIRD_PARTY_NOTICES.md",
+    "docs/USER_GUIDE.md",
+    "docs/previews/liquid-glass-inspector-dark.png",
+    "docs/previews/liquid-glass-inspector.png",
+    "docs/previews/liquid-glass-window-dark.png",
+    "docs/previews/liquid-glass-window.png",
+    "docs/previews/plugin-alpha-calm-dark.png",
+    "docs/previews/plugin-alpha-calm-light.png",
+    "docs/previews/plugin-doodle-jump-dark.png",
+    "docs/previews/plugin-motor-node-calibrator-dark.png",
+    "docs/previews/raw-traces-window-dark.png",
+    "docs/previews/viewer-settings-dark.png",
+    "docs/previews/viewer-settings-light.png",
     "plugins/__init__.py",
     "plugins/alpha_bar_trainer.py",
     "plugins/doodle_jump/__init__.py",
@@ -118,7 +126,7 @@ ALLOWLISTED_MACOS_NESTED_FILES = (
 
 ALLOWLISTED_WINDOWS_ROOT_FILES = frozenset(
     {
-        *ALLOWLISTED_PYTHON_MODULES,
+        *ALLOWLISTED_ROOT_PYTHON_MODULES,
         *SHIPPED_TOP_FILES,
         "READ-ME.txt",
         "Unicorn-Viewer.exe",
@@ -127,15 +135,15 @@ ALLOWLISTED_WINDOWS_ROOT_FILES = frozenset(
 
 ALLOWLISTED_MACOS_ROOT_FILES = frozenset(
     {
-        *ALLOWLISTED_PYTHON_MODULES,
+        *ALLOWLISTED_ROOT_PYTHON_MODULES,
         *SHIPPED_COMMON_TOP_FILES,
         "Unicorn-Viewer.command",
     }
 )
 
-ALLOWLISTED_WINDOWS_ROOT_DIRS = frozenset({"assets", "plugins", "previews", "scripts"})
+ALLOWLISTED_WINDOWS_ROOT_DIRS = frozenset({"assets", "docs", "plugins", "scripts", "src"})
 ALLOWLISTED_MACOS_ROOT_DIRS = frozenset(
-    {"assets", "plugins", "previews", "scripts", "Unicorn-Viewer.app"}
+    {"assets", "docs", "plugins", "scripts", "src", "Unicorn-Viewer.app"}
 )
 
 REQUIRED_MACOS_APP_FILES = frozenset(
@@ -413,7 +421,7 @@ def _assert_safe_windows_stage_dir(stage_dir: Path, repo_root: Path) -> None:
 
 def _validate_windows_inputs(repo_root: Path, exe_path: Path | None) -> None:
     required_sources = [
-        *(repo_root / rel for rel in ALLOWLISTED_PYTHON_MODULES),
+        *(repo_root / rel for rel in ALLOWLISTED_ROOT_PYTHON_MODULES),
         *(repo_root / rel for rel in SHIPPED_TOP_FILES),
         repo_root / "packaging" / "WINDOWS-README.txt",
         *(repo_root / rel for rel in ALLOWLISTED_WINDOWS_NESTED_FILES),
@@ -432,7 +440,7 @@ def stage_payload(stage_dir: Path, exe_path: Path | None, *, repo_root: Path = R
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
 
-    for rel in (*ALLOWLISTED_PYTHON_MODULES, *SHIPPED_TOP_FILES):
+    for rel in (*ALLOWLISTED_ROOT_PYTHON_MODULES, *SHIPPED_TOP_FILES):
         _copy_required_file(repo_root / rel, stage_dir / rel)
 
     _copy_required_file(repo_root / "packaging" / "WINDOWS-README.txt", stage_dir / "READ-ME.txt")

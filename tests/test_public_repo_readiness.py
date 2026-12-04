@@ -46,14 +46,15 @@ class PublicRepoReadinessTest(unittest.TestCase):
     def test_required_public_launch_files_and_no_leaked_home_paths(self) -> None:
         required = (
             "LICENSE",
-            "THIRD_PARTY_NOTICES.md",
+            "docs/THIRD_PARTY_NOTICES.md",
             ".gitignore",
             "pyproject.toml",
             "requirements.txt",
-            "CONTRIBUTING.md",
+            "docs/CONTRIBUTING.md",
             "README.md",
-            "PLUGIN_ARCHITECTURE.md",
-            "CUSTOM_PLUGINS.md",
+            "docs/USER_GUIDE.md",
+            "docs/PLUGIN_ARCHITECTURE.md",
+            "docs/CUSTOM_PLUGINS.md",
             "Unicorn-Viewer.bat",
             "scripts/build_macos_app.sh",
             "scripts/setup_macos.command",
@@ -82,7 +83,9 @@ class PublicRepoReadinessTest(unittest.TestCase):
         }
         public_files = [
             *REPO_ROOT.glob("*.py"),
+            *REPO_ROOT.glob("src/*.py"),
             *REPO_ROOT.glob("*.md"),
+            *REPO_ROOT.glob("docs/*.md"),
             *REPO_ROOT.glob("*.toml"),
             *REPO_ROOT.glob("plugins/**/*.py"),
             *REPO_ROOT.glob("scripts/*"),
@@ -257,15 +260,16 @@ def create_plugin(**_kwargs):
     def test_documentation_embedded_screenshots_exist_and_are_valid_pngs(self) -> None:
         md_img_pattern = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
         html_img_pattern = re.compile(r'<img[^>]+src="([^"]+)"')
-        docs = ("README.md", "PLUGIN_ARCHITECTURE.md", "CUSTOM_PLUGINS.md")
+        docs = ("README.md", "docs/USER_GUIDE.md", "docs/PLUGIN_ARCHITECTURE.md", "docs/CUSTOM_PLUGINS.md")
         for doc_name in docs:
-            content = (REPO_ROOT / doc_name).read_text(encoding="utf-8")
+            doc_path = REPO_ROOT / doc_name
+            content = doc_path.read_text(encoding="utf-8")
             refs = [*md_img_pattern.findall(content), *html_img_pattern.findall(content)]
             self.assertGreater(len(refs), 0, f"{doc_name} should embed at least one screenshot")
             for rel_ref in refs:
                 if rel_ref.startswith(("http://", "https://")):
                     continue
-                img_path = (REPO_ROOT / rel_ref).resolve()
+                img_path = (doc_path.parent / rel_ref).resolve()
                 self.assertTrue(
                     img_path.is_file(),
                     f"Broken screenshot reference {rel_ref!r} in {doc_name}",
@@ -297,9 +301,10 @@ def create_plugin(**_kwargs):
 
             stage = build_win.stage_payload(td_path / "Unicorn-Viewer", exe_path=None)
             self.assertTrue((stage / "view_eeg.py").is_file())
+            self.assertTrue((stage / "src" / "eeg_stream.py").is_file())
             self.assertTrue((stage / "Unicorn-Viewer.bat").is_file())
             self.assertTrue((stage / "scripts" / "setup_windows.ps1").is_file())
-            self.assertTrue((stage / "THIRD_PARTY_NOTICES.md").is_file())
+            self.assertTrue((stage / "docs" / "THIRD_PARTY_NOTICES.md").is_file())
 
             zip_path = build_win.create_portable_zip(stage, td_path / "unicorn-viewer-test-windows-x64.zip")
             sidecar = zip_path.with_name(zip_path.name + ".sha256")
@@ -446,10 +451,10 @@ def create_plugin(**_kwargs):
             "NSIS uninstaller must NEVER run recursive RMDir /r \"$INSTDIR\"",
         )
         self.assertRegex(nsi_text, r'(?im)^\s*RMDir\s+"\$INSTDIR"\s*$')
-        for managed_dir in ("previews", "assets", "scripts", ".venv", "__pycache__"):
+        for managed_dir in ("src", "docs", "assets", "scripts", ".venv", "__pycache__"):
             self.assertIn(f'RMDir /r "$INSTDIR\\{managed_dir}"', nsi_text)
         self.assertIn('RMDir "$INSTDIR\\plugins"', nsi_text)
-        for rel in (*build_win.ALLOWLISTED_PYTHON_MODULES, *build_win.SHIPPED_TOP_FILES, "READ-ME.txt"):
+        for rel in (*build_win.ALLOWLISTED_ROOT_PYTHON_MODULES, *build_win.SHIPPED_TOP_FILES, "READ-ME.txt"):
             self.assertIn(
                 f'Delete "$INSTDIR\\{rel}"',
                 nsi_text,
@@ -583,20 +588,23 @@ def create_plugin(**_kwargs):
         # 2. Read-only package dir: --help works without touching Qt or creating mirrors
         with tempfile.TemporaryDirectory() as td:
             ro_dir = Path(td) / "ro_pkg"
-            ro_dir.mkdir()
-            for fname in ("view_eeg.py", "unicorn_hardware_check.py", "eeg_recording.py", "gteg_format.py"):
-                shutil.copy2(REPO_ROOT / fname, ro_dir / fname)
+            ro_src = ro_dir / "src"
+            ro_src.mkdir(parents=True)
+            shutil.copy2(REPO_ROOT / "view_eeg.py", ro_dir / "view_eeg.py")
+            for fname in ("unicorn_hardware_check.py", "eeg_recording.py", "gteg_format.py"):
+                shutil.copy2(REPO_ROOT / "src" / fname, ro_src / fname)
 
             env = dict(os.environ)
             env.pop("QT_PLUGIN_PATH", None)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
 
             if os.name != "nt":
+                os.chmod(ro_src, 0o555)
                 os.chmod(ro_dir, 0o555)
             try:
-                for script in ("view_eeg.py", "unicorn_hardware_check.py"):
+                for script in (ro_dir / "view_eeg.py", ro_src / "unicorn_hardware_check.py"):
                     proc = subprocess.run(
-                        [sys.executable, str(ro_dir / script), "--help"],
+                        [sys.executable, str(script), "--help"],
                         env=env,
                         capture_output=True,
                         text=True,
@@ -605,7 +613,7 @@ def create_plugin(**_kwargs):
                     self.assertEqual(
                         proc.returncode,
                         0,
-                        f"{script} --help failed in read-only dir:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+                        f"{script.name} --help failed in read-only dir:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
                     )
                     self.assertFalse((ro_dir / "qt_plugins_mirror").exists())
 
@@ -649,27 +657,42 @@ def create_plugin(**_kwargs):
             finally:
                 if os.name != "nt":
                     os.chmod(ro_dir, 0o755)
+                    os.chmod(ro_src, 0o755)
 
     def test_windows_smoke_workflows_wait_synchronously_and_readme_shortcuts_consistent(self) -> None:
         for wf_rel in (".github/workflows/ci.yml", ".github/workflows/release.yml"):
-            text = (REPO_ROOT / wf_rel).read_text(encoding="utf-8")
+            active_lines = [
+                line
+                for line in (REPO_ROOT / wf_rel).read_text(encoding="utf-8").splitlines()
+                if not line.lstrip().startswith("#")
+            ]
+            active_text = "\n".join(active_lines)
             self.assertNotIn(
                 '& (Join-Path $extractedDir "Unicorn-Viewer.exe") --help',
-                text,
+                active_text,
                 f"{wf_rel} must not launch /SUBSYSTEM:WINDOWS launcher asynchronously via &",
             )
-            self.assertIn(
-                '$proc = Start-Process -FilePath (Join-Path $extractedDir "Unicorn-Viewer.exe") -ArgumentList "--help" -PassThru -Wait',
-                text,
+            self.assertRegex(
+                active_text,
+                r'(?m)^\s*\$proc\s*=\s*Start-Process\b[^\n]*Unicorn-Viewer\.exe[^\n]*-PassThru\b[^\n]*-Wait\b',
+                f"{wf_rel} missing active synchronous Start-Process -PassThru -Wait Windows smoke step",
             )
-            self.assertIn("if ($proc.ExitCode -ne 0)", text)
+            self.assertRegex(
+                active_text,
+                r'(?m)^\s*if\s*\(\$proc\.ExitCode\s+-ne\s+0\)',
+                f"{wf_rel} missing active ExitCode check on Windows smoke step",
+            )
 
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("Doodle Jump Neurofeedback (`⌘3`)", readme)
-        self.assertIn("Alpha Calm Trainer — Dark (`⌘4`)", readme)
-        self.assertIn("Alpha Calm Trainer — Light (`⌘4`)", readme)
-        self.assertNotIn("(`Ctrl+3`)", readme)
-        self.assertNotIn("(`Ctrl+4`)", readme)
+        user_guide = (REPO_ROOT / "docs" / "USER_GUIDE.md").read_text(encoding="utf-8")
+        for doc_text in (readme, user_guide):
+            self.assertNotIn("(`Ctrl+3`)", doc_text)
+            self.assertNotIn("(`Ctrl+4`)", doc_text)
+        self.assertIn("`⌘3`", readme)
+        self.assertIn("`⌘4`", readme)
+        self.assertIn("Doodle Jump Neurofeedback (`⌘3`)", user_guide)
+        self.assertIn("Alpha Calm Trainer — Dark (`⌘4`)", user_guide)
+        self.assertIn("Alpha Calm Trainer — Light (`⌘4`)", user_guide)
 
     def test_importing_gteg_while_viewer_paused_syncs_mounted_doodle_play_state(self) -> None:
         fixture = REPO_ROOT / "fixtures" / "sample_replay_check.gteg"

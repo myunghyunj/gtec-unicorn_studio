@@ -451,7 +451,8 @@ class GtegImportController(QObject):
             candidate = Path(saved).expanduser()
             if candidate.is_dir():
                 return str(candidate)
-        project_dir = Path(__file__).resolve().parent
+        here = Path(__file__).resolve().parent
+        project_dir = here.parent if here.name == "src" and (here.parent / "pyproject.toml").is_file() else here
         runs_dir = project_dir / "runs"
         try:
             if runs_dir.is_dir() and any(runs_dir.iterdir()):

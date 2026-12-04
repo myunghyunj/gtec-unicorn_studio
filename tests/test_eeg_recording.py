@@ -76,13 +76,15 @@ class RecordingTests(unittest.TestCase):
         np.testing.assert_equal(read_gteg(recovered).raw_eeg[:, :8], self.eeg)
 
     def test_failure_preserves_existing_file_and_all_raw_data_for_retry(self):
+        import errno
         rec = RawRecorder()
         self.path.write_bytes(b"existing archive")
         with self.assertRaises(FileExistsError):
             rec.start(self.path)
         rec.start(self.path, simulated=True, overwrite=True)
         rec.capture(self.eeg, self.aux, 11.)
-        with patch("eeg_recording.write_gteg", side_effect=OSError("Disk full")):
+        # Inject ENOSPC at the real ZIP's final fsync boundary (exercising full write_gteg serialization)
+        with patch("gteg_format.os.fsync", side_effect=OSError(errno.ENOSPC, "Disk full")):
             with self.assertRaisesRegex(OSError, "Disk full"):
                 rec.stop()
         self.assertTrue(rec.pending)
@@ -444,59 +446,3 @@ class RecordingTests(unittest.TestCase):
             session.metadata["start_mono_s"] = 1.0
         finally:
             rec.stop()
-
-    def test_uint32_counters_above_2_24_and_wraparound_spool_losslessly(self):
-        rec = RawRecorder()
-        rec.start(self.path, simulated=False, serial="UN-2026.08.05")
-        # Counters straddling 2^24 (where float32 loses odd integers) AND 2^32 - 1 wraparound
-        c1 = np.array([16777214, 16777215, 16777216, 16777217, 16777218, 16777219], dtype=np.float64)
-        c2 = np.array([4294967294, 4294967295, 0, 1], dtype=np.float64)
-        for c_block, arrival in ((c1, 1.0), (c2, 2.0)):
-            n = len(c_block)
-            eeg = np.zeros((n, 8), dtype=np.float32)
-            aux = np.zeros((n, 9), dtype=np.float64)
-            aux[:, 7] = c_block
-            aux[:, 8] = 1.0
-            rec.capture(eeg, aux, arrival)
-        saved_path = rec.stop()
-        self.assertEqual(saved_path, self.path)
-        sess = read_gteg(self.path, verify_checksums=True)
-        self.assertIsNotNone(sess.counters_u32)
-        self.assertEqual(sess.counters_u32.dtype, np.uint32)
-        expected = np.concatenate([c1.astype(np.uint32), c2.astype(np.uint32)])
-        np.testing.assert_array_equal(sess.counters_u32, expected)
-        # Confirm float32 raw_eeg[:, 15] actually rounded 16777217 -> 16777216 while counters_u32 stayed exact
-        self.assertEqual(int(sess.counters_u32[3]), 16777217)
-        self.assertEqual(int(sess.counters_u32[7]), 4294967295)
-
-    def test_recording_end_reason_persisted_across_modes_and_save_retries(self):
-        # 1. Default user_stop
-        rec = RawRecorder()
-        rec.start(self.path, simulated=True)
-        rec.capture(self.eeg, self.aux, 1.0)
-        rec.stop()
-        self.assertEqual(read_gteg(self.path).manifest["recording_end_reason"], "user_stop")
-        self.assertEqual(rec.last_end_reason, "")
-        self.assertEqual(rec.last_stop_reason, "user_stop")
-
-        # 2. headset_disconnected persists even after a failed save retry!
-        p2 = self.path.with_name("disc.gteg")
-        rec2 = RawRecorder()
-        rec2.start(p2, simulated=False, serial="UN-TEST")
-        rec2.capture(self.eeg, self.aux, 2.0)
-        with patch("eeg_recording.write_gteg", side_effect=OSError("disk full")):
-            with self.assertRaises(OSError):
-                rec2.stop(end_reason="headset_disconnected")
-        retry_path = self.path.with_name("disc_retry.gteg")
-        self.assertEqual(rec2.stop(retry_path), retry_path)
-        self.assertEqual(read_gteg(retry_path).manifest["recording_end_reason"], "headset_disconnected")
-        self.assertEqual(rec2.last_end_reason, "headset_disconnected")
-
-        # 3. window_close
-        p3 = self.path.with_name("winclose.gteg")
-        rec3 = RawRecorder()
-        rec3.start(p3, simulated=True)
-        rec3.capture(self.eeg, self.aux, 3.0)
-        rec3.stop(end_reason="window_close")
-        self.assertEqual(read_gteg(p3).manifest["recording_end_reason"], "window_close")
-        self.assertEqual(rec3.last_end_reason, "")

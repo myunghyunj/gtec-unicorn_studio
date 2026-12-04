@@ -24,8 +24,9 @@ import weakref
 import numpy as np
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
+for _p in (_REPO_ROOT / "src", _REPO_ROOT):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from eeg_nf_dsp import (  # noqa: E402
     FS_HZ, HOP_SAMPLES, VALID_CHANNEL_MODES, WIN_SAMPLES,

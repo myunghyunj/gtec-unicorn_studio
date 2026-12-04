@@ -25,8 +25,8 @@ from eeg_materials import MATERIAL_METRICS
 from eeg_plugin_catalog import (
     AUTO_SHORTCUT_POOL, BASE_PLACEHOLDERS, DOODLE_MENU_TITLE, DOODLE_PLUGIN_FILENAME,
     DOODLE_SHORTCUT, LOAD_PLUGIN_SHORTCUT, PLUGIN_DIRS_ENV, PluginMetadata, PluginModuleLoader,
-    PluginSharedStore, _compact_label_from_parts, apply_metadata_defaults, coerce_plugin_metadata,
-    default_shortcut_key, discover_plugin_catalog, inspect_plugin_metadata,
+    PluginSharedStore, _compact_label_from_parts, _default_workspace_dir, apply_metadata_defaults,
+    coerce_plugin_metadata, default_shortcut_key, discover_plugin_catalog, inspect_plugin_metadata,
     is_plugin_metadata, normalize_dir_inputs, normalize_plugin_id, resolve_plugin_from_module,
 )
 from eeg_typography import ui_font
@@ -126,8 +126,9 @@ class PluginHost:
     """Manage zero-import plugin discovery, `Plugins` menu, submenus, unloading, and view segment sync."""
 
     def __init__(self, viewer: Any, *, args: Any = None, plugin_dirs: Path | str | Iterable[Path | str] = ()) -> None:
-        self.viewer, self._base_dir = viewer, Path(__file__).resolve().parent
-        self._doodle_path = (self._base_dir / DOODLE_PLUGIN_FILENAME).resolve()
+        self.viewer, self._base_dir = viewer, _default_workspace_dir()
+        _src_doodle = self._base_dir / "src" / DOODLE_PLUGIN_FILENAME
+        self._doodle_path = (_src_doodle if _src_doodle.is_file() else (self._base_dir / DOODLE_PLUGIN_FILENAME)).resolve()
         self._loader = PluginModuleLoader(base_dir=self._base_dir)
         self._extra_plugin_dirs: list[Path] = []
         self._entries: list[_RegisteredPlugin] = []

@@ -200,16 +200,16 @@ class RecordToolbarTest(unittest.TestCase):
         self.assertFalse(self.viewer.recording.start_to(dir_target, overwrite=True))
         self.assertFalse(self.sink.recorder.pending)
 
-        # ~/ path expands via HOME without creating a literal '~' directory in CWD.
-        fake_home = self.folder / 'fake_home'
+        # ~/ path expands via HOME/USERPROFILE without creating a literal '~' directory in CWD.
+        fake_home = (self.folder / 'fake_home').resolve()
         fake_home.mkdir()
-        with patch.dict(os.environ, {'HOME': str(fake_home)}):
+        with patch.dict(os.environ, {'HOME': str(fake_home), 'USERPROFILE': str(fake_home)}):
             self.assertTrue(self.viewer.recording.start_to('~/nested/session.gteg', overwrite=True))
-        expected_dest = (fake_home / 'nested' / 'session.gteg').absolute()
+        expected_dest = (fake_home / 'nested' / 'session.gteg').resolve()
         self.assertEqual(len(started_events), 1)
-        self.assertEqual(started_events[0][0], expected_dest)
+        self.assertEqual(started_events[0][0].resolve(), expected_dest)
         self.assertEqual(started_events[0][1], self.sink.recorder.start_monotonic)
-        self.assertEqual(self.sink.recorder.path, expected_dest)
+        self.assertEqual(self.sink.recorder.path.resolve(), expected_dest)
         self.viewer.recording.finish()
         self.wait_for_save()
 

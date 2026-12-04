@@ -27,9 +27,15 @@ import tempfile
 import time
 from typing import Any, Optional
 
-WORKSPACE_DIR: Path = Path(__file__).resolve().parent
-if str(WORKSPACE_DIR) not in sys.path:
-    sys.path.insert(0, str(WORKSPACE_DIR))
+_SRC_DIR: Path = Path(__file__).resolve().parent
+WORKSPACE_DIR: Path = (
+    _SRC_DIR.parent
+    if _SRC_DIR.name == "src" and ((_SRC_DIR.parent / "plugins").is_dir() or (_SRC_DIR.parent / "view_eeg.py").is_file())
+    else _SRC_DIR
+)
+for _p in (_SRC_DIR, WORKSPACE_DIR):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 _VALID_GUARD_MODES: tuple[str, ...] = ("dry_cap", "standard", "dropout_only")
 _VALID_SENSITIVITY_PRESETS: tuple[str, ...] = ("easy", "balanced", "challenge")

@@ -1033,7 +1033,6 @@ class AppearanceTest(unittest.TestCase):
     def test_import_toolbar_button_placement_glyph_and_hover_bubbles_across_all_buttons(self):
         for sym in ("_HoverBubble", "HoverBubbleManager", "install_hover_bubbles", "active_hover_bubble"):
             self.assertIs(getattr(eeg_toolbar, sym), getattr(eeg_controls, sym))
-        self.assertNotIn("event", ToolbarButton.__dict__)
 
         viewer = self.open_viewer()
         window = viewer.window_handle

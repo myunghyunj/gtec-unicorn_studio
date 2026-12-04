@@ -60,6 +60,7 @@ jobs:
         run: |
           .venv/bin/python -W error::ResourceWarning - <<'PY'
           import sys
+          sys.path.insert(0, "src")
           import eeg_plugin_catalog
           assert "PySide6" not in sys.modules and "scipy" not in sys.modules
           catalog = eeg_plugin_catalog.discover_plugin_catalog()
@@ -124,6 +125,7 @@ jobs:
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
+          QT_QPA_FONTDIR: C:\Windows\Fonts
           PYTHONUTF8: "1"
         run: |
           .venv/Scripts/python.exe -W error::ResourceWarning -m unittest discover -s tests -t . -v

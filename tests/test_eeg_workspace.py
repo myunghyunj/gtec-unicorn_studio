@@ -782,6 +782,8 @@ class WorkspaceTest(unittest.TestCase):
                 return_value=(str(fixture), "EEG session (*.gteg)"),
             ):
                 viewer.import_button.click()
+            self.assertTrue(viewer.gteg_importer.timer.isActive())
+            viewer.gteg_importer.timer.stop()
             self.app.processEvents()
 
             # Immediate population on click: Replay badge, 87% battery, continuous health, traces, spectra, motion!
@@ -806,8 +808,6 @@ class WorkspaceTest(unittest.TestCase):
 
             # Background live/simulated step() is ignored during replay, while a 40 ms replay tick
             # across EOF resets continuity cleanly (never stitching EOF -> sample 0 into one window).
-            self.assertTrue(viewer.gteg_importer.timer.isActive())
-            viewer.gteg_importer.timer.stop()
             loop_resets = []
             viewer.gteg_importer.replayLoopReset.connect(lambda: loop_resets.append(True))
             self.assertEqual(viewer.gteg_importer.position_sample, 2000)
@@ -862,9 +862,11 @@ class WorkspaceTest(unittest.TestCase):
 
             viewer.auto_gain.setChecked(True)
             self.assertTrue(viewer.gteg_importer.import_file(high_gteg))
+            viewer.gteg_importer.timer.stop()
             self.assertEqual(viewer.battery_text.text(), "91%")
             self.assertGreater(viewer.canvas.effective_scale, 150.0)
             self.assertTrue(viewer.gteg_importer.import_file(low_gteg))
+            self.assertTrue(viewer.gteg_importer.timer.isActive())
             self.assertEqual(viewer.battery_text.text(), "—")
             self.assertLess(viewer.canvas.effective_scale, 20.0)
 
@@ -1097,6 +1099,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertTrue(viewer.frozen_at.isVisible())
         self.assertEqual(viewer.freeze_action.text(), "Resume display")
         self.assertTrue(viewer.gteg_importer.import_file(fixture))
+        viewer.gteg_importer.timer.stop()
         self.assertFalse(viewer.freeze.isChecked())
         self.assertIsNone(viewer._frozen_snapshot)
         self.assertFalse(viewer.pause_caption.isVisible())
@@ -1420,6 +1423,7 @@ class WorkspaceTest(unittest.TestCase):
         viewer = self.viewer
         fixture = Path(view_eeg.__file__).resolve().parent / "fixtures" / "sample_replay_check.gteg"
         self.assertTrue(viewer.gteg_importer.import_file(fixture))
+        viewer.gteg_importer.timer.stop()
         self.assertEqual(viewer.battery_text.text(), "87%")
 
         # Simulate > 10 s of NaN battery during replay so readout expires to '—'.
@@ -1540,6 +1544,7 @@ class WorkspaceTest(unittest.TestCase):
         viewer.motion.neutral = (0.0, 0.0, 1.0)
         fixture = Path(view_eeg.__file__).resolve().parent / "fixtures" / "sample_replay_check.gteg"
         self.assertTrue(viewer.gteg_importer.import_file(fixture))
+        viewer.gteg_importer.timer.stop()
         self.assertIsNone(viewer.motion.neutral)
         self.assertEqual(viewer.motion_heading.text(), "Head motion")
         viewer.motion.neutral = (0.1, 0.0, 0.99)

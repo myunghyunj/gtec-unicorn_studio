@@ -12,14 +12,20 @@ from typing import Any, Optional
 def _resolve_workspace_dir() -> Path:
     here = Path(__file__).resolve()
     for parent in (here.parents[2], here.parent.parent, here.parent):
-        if (parent / "eeg_nf_dsp.py").is_file() or (parent / "nf_doodle_engine.py").is_file():
+        if (
+            (parent / "src" / "eeg_nf_dsp.py").is_file()
+            or (parent / "eeg_nf_dsp.py").is_file()
+            or (parent / "src" / "nf_doodle_engine.py").is_file()
+            or (parent / "nf_doodle_engine.py").is_file()
+        ):
             return parent
     return here.parents[2]
 
 
 WORKSPACE_DIR: Path = _resolve_workspace_dir()
-if str(WORKSPACE_DIR) not in sys.path:
-    sys.path.insert(0, str(WORKSPACE_DIR))
+for _p in (WORKSPACE_DIR / "src", WORKSPACE_DIR):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 if sys.platform == "darwin" and not os.environ.get("QT_PLUGIN_PATH"):
     from unicorn_hardware_check import ensure_qt_plugin_path

@@ -59,7 +59,8 @@ class ViewerTypographyTest(unittest.TestCase):
         expected = mono_font(px, weight) if mono else ui_font(px, weight)
         self.assertEqual(info.family(), QFontInfo(expected).family())
         self.assertEqual(info.pixelSize(), px)
-        self.assertEqual(info.weight(), int(weight))
+        self.assertEqual(font.weight(), int(weight))
+        self.assertEqual(info.weight(), QFontInfo(expected).weight())
         # Both UI prose and numeric readouts use proportional system sans-serif (never SF Mono).
         self.assertFalse(info.fixedPitch())
         self.assertNotIn("Mono", info.family())

@@ -483,6 +483,13 @@ def inspect_plugin_metadata(path: Path | str, *, strict: bool = True) -> PluginM
         return None
 
 
+def _default_workspace_dir() -> Path:
+    here = Path(__file__).resolve().parent
+    if here.name == "src" and ((here.parent / "plugins").is_dir() or (here.parent / "pyproject.toml").is_file()):
+        return here.parent
+    return here
+
+
 def discover_plugin_catalog(
     *,
     base_dir: Path | None = None,
@@ -492,7 +499,7 @@ def discover_plugin_catalog(
     normalize_shortcut: Callable[[str], str] | None = None,
 ) -> tuple[PluginMetadata, ...]:
     """Scan package manifests, `plugins/*.py`, and legacy `*_plugin.py` without importing any plugin module."""
-    workspace_dir = (base_dir or Path(__file__).resolve().parent).resolve()
+    workspace_dir = (base_dir or _default_workspace_dir()).resolve()
     norm_fn = normalize_shortcut or default_shortcut_key
     raw_env = os.environ.get(PLUGIN_DIRS_ENV, "") if env_dirs is None else env_dirs
     env_chunks = [c for c in raw_env.split(os.pathsep) if c.strip()]
@@ -708,7 +715,7 @@ class PluginModuleLoader:
     """Import and hot-reload single-file and package plugins safely with atomic rollback."""
 
     def __init__(self, base_dir: Path | None = None) -> None:
-        self.base_dir = (base_dir or Path(__file__).resolve().parent).resolve()
+        self.base_dir = (base_dir or _default_workspace_dir()).resolve()
         self._file_module_cache: dict[Path, tuple[tuple[int, int], Any]] = {}
         self._pkg_module_cache: dict[tuple[Path, str], tuple[tuple[tuple[str, int, int], ...], Any]] = {}
         self._pkg_stamps: dict[Path, tuple[tuple[str, int, int], ...]] = {}
@@ -744,15 +751,27 @@ class PluginModuleLoader:
                             pass
 
     def _canonical_workspace_name(self, resolved: Path, *, is_dir: bool) -> str | None:
-        try:
-            rel = resolved.relative_to(self.base_dir)
-            if not is_dir:
-                rel = rel.with_suffix("")
-        except ValueError:
-            return None
+        src_dir = self.base_dir / "src"
+        rel = None
+        from_src = False
+        if not is_dir and src_dir.is_dir():
+            try:
+                rel_src = resolved.relative_to(src_dir).with_suffix("")
+                if len(rel_src.parts) == 1:
+                    rel = rel_src
+                    from_src = True
+            except ValueError:
+                pass
+        if rel is None:
+            try:
+                rel = resolved.relative_to(self.base_dir)
+                if not is_dir:
+                    rel = rel.with_suffix("")
+            except ValueError:
+                return None
         if not rel.parts or not all(part.isidentifier() for part in rel.parts):
             return None
-        if rel.parts[0] != "plugins":
+        if from_src or rel.parts[0] != "plugins":
             if len(rel.parts) != 1 or rel.parts[0] in sys.stdlib_module_names or rel.parts[0] in sys.builtin_module_names:
                 return None
         elif (parent_pkg := sys.modules.get("plugins")) is not None:
@@ -773,8 +792,9 @@ class PluginModuleLoader:
         if not resolved.is_file():
             raise FileNotFoundError(f"Plugin file not found: {resolved}")
         importlib.invalidate_caches()
-        if str(self.base_dir) not in sys.path:
-            sys.path.insert(0, str(self.base_dir))
+        for _path_root in (self.base_dir / "src", self.base_dir):
+            if _path_root.is_dir() and str(_path_root) not in sys.path:
+                sys.path.insert(0, str(_path_root))
 
         stat = resolved.stat()
         stamp = (stat.st_mtime_ns, stat.st_size)
@@ -844,8 +864,9 @@ class PluginModuleLoader:
         if not resolved.is_dir():
             raise FileNotFoundError(f"Plugin folder not found: {resolved}")
         importlib.invalidate_caches()
-        if str(self.base_dir) not in sys.path:
-            sys.path.insert(0, str(self.base_dir))
+        for _path_root in (self.base_dir / "src", self.base_dir):
+            if _path_root.is_dir() and str(_path_root) not in sys.path:
+                sys.path.insert(0, str(_path_root))
 
         init_file, plugin_file = resolved / "__init__.py", resolved / "plugin.py"
         target_sub = mod_part.strip()

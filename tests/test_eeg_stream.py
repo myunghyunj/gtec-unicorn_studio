@@ -1194,41 +1194,75 @@ class SecondAuditStreamAndCsvTests(unittest.TestCase):
     """Regression coverage for F02, F08, and F21 in CsvRecordSink and DisplaySink."""
 
     def test_f02_csv_record_sink_surfaces_disk_full_error_and_removes_zero_byte_file(self):
+        import csv
         import errno
+        import threading
         from eeg_stream import CsvRecordSink
 
         with tempfile.TemporaryDirectory() as td:
+            # 1. stop() is the FIRST observer of a failed final write and MUST surface OSError
             csv_path = Path(td) / "disk_full.csv"
             sink = CsvRecordSink(csv_path, sample_rate=250.0, raw=True, notch="off")
             sink.start()
             actual_path = sink.file_path
             self.assertIsNotNone(actual_path)
-            try:
-                def _boom_savetxt(*_args, **_kwargs):
-                    raise OSError(errno.ENOSPC, "No space left on device")
 
-                with patch("eeg_stream.np.savetxt", side_effect=_boom_savetxt):
-                    sink.step({
-                        "eeg": np.ones((10, 8), dtype=np.float32),
-                        "telemetry": telemetry(np.arange(10)),
-                    })
-                    with self.assertRaises(OSError):
-                        for _ in range(50):
-                            import time as _t
-                            _t.sleep(0.01)
-                            sink.step({
-                                "eeg": np.ones((10, 8), dtype=np.float32),
-                                "telemetry": telemetry(np.arange(10, 20)),
-                            })
-                self.assertEqual(sink.written_samples, 0)
-                self.assertIn("No space left", sink.error)
-            finally:
-                try:
+            def _boom_savetxt(*_args, **_kwargs):
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+            with patch("eeg_stream.np.savetxt", side_effect=_boom_savetxt):
+                sink.step({
+                    "eeg": np.ones((10, 8), dtype=np.float32),
+                    "telemetry": telemetry(np.arange(10)),
+                })
+                with self.assertRaisesRegex(OSError, "No space left"):
                     sink.stop()
-                except OSError:
-                    pass
+            self.assertEqual(sink.written_samples, 0)
+            self.assertIn("No space left", sink.error)
             assert actual_path is not None
             self.assertFalse(actual_path.exists())
+
+            # 2. Repeated stop() while real file write is blocked must NEVER close the live worker's fd;
+            #    releasing the write must preserve all 3 accepted scans on disk.
+            gated_csv = Path(td) / "gated_stop.csv"
+            gated = CsvRecordSink(gated_csv, sample_rate=250.0, raw=True, notch="off")
+            gated._shutdown_timeout_s = 0.05
+            write_entered = threading.Event()
+            release_write = threading.Event()
+            real_write_block = gated._write_block
+
+            def _gated_write(full_block):
+                write_entered.set()
+                if not release_write.wait(timeout=5.0):
+                    raise TimeoutError("Test did not release gated CSV write")
+                return real_write_block(full_block)
+
+            gated._write_block = _gated_write
+            gated.start()
+            eeg_3 = np.zeros((3, 8), dtype=np.float32)
+            eeg_3[:, 0] = [11.0, 22.0, 33.0]
+            aux_3 = telemetry([101, 102, 103])
+            try:
+                gated.step({"eeg": eeg_3, "telemetry": aux_3})
+                self.assertTrue(write_entered.wait(timeout=2.0), "CSV worker never entered write")
+                with self.assertRaisesRegex(OSError, "timed out"):
+                    gated.stop()
+                # Second stop while worker is STILL blocked must still keep the worker's fd open
+                with self.assertRaisesRegex(OSError, "timed out"):
+                    gated.stop()
+            finally:
+                release_write.set()
+            # Final stop after write unblocks finishes cleanly with zero error
+            gated._shutdown_timeout_s = 5.0
+            gated.stop()
+            self.assertEqual(gated.error, "")
+            self.assertEqual(gated.written_samples, 3)
+            assert gated.file_path is not None
+            with gated.file_path.open("r", encoding="utf-8") as fh:
+                saved_rows = list(csv.DictReader(fh, skipinitialspace=True))
+            self.assertEqual(len(saved_rows), 3)
+            self.assertEqual([float(r["Fz"]) for r in saved_rows], [11.0, 22.0, 33.0])
+            self.assertEqual([int(float(r["Counter"])) for r in saved_rows], [101, 102, 103])
 
     def test_f08_csv_record_sink_preserves_counter_gap_timing_and_per_channel_nan_recovery(self):
         import csv
