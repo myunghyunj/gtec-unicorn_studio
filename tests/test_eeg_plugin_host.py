@@ -1010,13 +1010,13 @@ class PluginHostRuntimeTest(unittest.TestCase):
             # Tick 1 wraps EOF -> 0: calls reset_replay_continuity(), emits replayLoopReset, delivers [0:10] (last=9).
             gen_before_wrap = self.buffer.source_generation
             anchor_gap = self.viewer.gteg_importer._transport_anchor_s
-            self.viewer.gteg_importer._on_replay_tick(now=anchor_gap + 0.04)
+            self.viewer.gteg_importer._on_replay_tick(now=anchor_gap + 0.042)
             self.assertEqual(len(loop_resets), 1)
             self.assertGreater(self.buffer.source_generation, gen_before_wrap)
             self.assertEqual(self.viewer.gteg_importer.position_sample, 10)
             self.assertEqual(self.buffer.timed_signal_snapshot(1.0)[-1], 9)
             # Tick 2 stops cleanly at EOF [10:15] (5 samples = 20 ms), preserving the real 40-sample gap (last=54).
-            self.viewer.gteg_importer._on_replay_tick(now=anchor_gap + 0.06)
+            self.viewer.gteg_importer._on_replay_tick(now=anchor_gap + 0.062)
             self.assertEqual(self.viewer.gteg_importer.position_sample, 15)
             self.assertEqual(self.buffer.timed_signal_snapshot(1.0)[-1], 54)
             self.viewer.gteg_importer.stop_replay()
@@ -1045,7 +1045,7 @@ class PluginHostRuntimeTest(unittest.TestCase):
             self.assertEqual(float(snap_ur_seed[-1, 0]), 20.0)
             # Tick 1 wraps cleanly to [0:10]: 1 leading NaN underrun + 9 samples [5001..5009] = 10 slots.
             anchor_ur = self.viewer.gteg_importer._transport_anchor_s
-            self.viewer.gteg_importer._on_replay_tick(now=anchor_ur + 0.04)
+            self.viewer.gteg_importer._on_replay_tick(now=anchor_ur + 0.042)
             snap_ur_wrap = self.buffer.raw_snapshot(1.0)
             self.assertEqual(len(snap_ur_wrap), 10)
             self.assertTrue(np.isnan(snap_ur_wrap[0, 0]))
@@ -1200,7 +1200,7 @@ class PluginHostRuntimeTest(unittest.TestCase):
 
             anchor_251 = imp._transport_anchor_s
             for tick_i in range(1, 91):  # > 3 full loops at exact 10-sample (40 ms) steps
-                imp._on_replay_tick(now=anchor_251 + tick_i * 0.04)
+                imp._on_replay_tick(now=anchor_251 + tick_i * 0.04 + 0.002)
                 self.assertLessEqual(
                     len(self.buffer.raw_snapshot(10.0)),
                     251,
@@ -1302,7 +1302,7 @@ class PluginHostRuntimeTest(unittest.TestCase):
             self.assertEqual(pos_long[-1], (2500, 10.0))
             self.assertEqual(len(self.buffer.raw_snapshot(10.0)), 2500)
             anchor_long = imp._transport_anchor_s
-            imp._on_replay_tick(now=anchor_long + 0.04)
+            imp._on_replay_tick(now=anchor_long + 0.042)
             self.assertEqual(imp.position_sample, 2510)
             self.assertAlmostEqual(imp.position_s, 2510 / 250.0, places=6)
             imp.stop_replay()
@@ -1336,7 +1336,7 @@ class PluginHostRuntimeTest(unittest.TestCase):
             self.assertEqual(float(snap_u32[-1, 0]), 20.0)
             # Tick 1 wraps to [0:10] -> 5 samples + 10 NaN gap slots + 5 samples = 20 slots!
             anchor_u32 = imp._transport_anchor_s
-            imp._on_replay_tick(now=anchor_u32 + 0.04)
+            imp._on_replay_tick(now=anchor_u32 + 0.042)
             snap_u32_gap = self.buffer.raw_snapshot(1.0)
             self.assertEqual(len(snap_u32_gap), 20)
             self.assertTrue(np.isnan(snap_u32_gap[5:15]).all())

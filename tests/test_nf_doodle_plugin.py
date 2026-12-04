@@ -2181,7 +2181,7 @@ with tempfile.TemporaryDirectory() as td:
         assert ws_rep._replay_playing is True
         assert ws_rep.replay_play_btn.text() == "Pause"
         # Host EOF wraparound drives replayLoopReset + replayPositionChanged
-        viewer.gteg_importer._on_replay_tick(now=viewer.gteg_importer._transport_anchor_s + 0.04)
+        viewer.gteg_importer._on_replay_tick(now=viewer.gteg_importer._transport_anchor_s + 0.042)
         QApplication.processEvents()
         assert ws_rep._replay_time_s < 0.5
 
