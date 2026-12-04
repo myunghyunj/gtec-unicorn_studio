@@ -2163,6 +2163,7 @@ with tempfile.TemporaryDirectory() as td:
         ws_rep = p_rep.mount(viewer, buf)
         ws_rep._tick_timer.stop()
         assert viewer.gteg_importer.import_file(late_gteg)
+        viewer.gteg_importer.timer.stop()
         assert ws_rep.replay_mode is True
         assert ws_rep._host_replay.bound is True
         # Tick must NOT advance an independent clock while host-bound
@@ -2180,7 +2181,7 @@ with tempfile.TemporaryDirectory() as td:
         assert ws_rep._replay_playing is True
         assert ws_rep.replay_play_btn.text() == "Pause"
         # Host EOF wraparound drives replayLoopReset + replayPositionChanged
-        viewer.gteg_importer._on_replay_tick()
+        viewer.gteg_importer._on_replay_tick(now=viewer.gteg_importer._transport_anchor_s + 0.04)
         QApplication.processEvents()
         assert ws_rep._replay_time_s < 0.5
 
