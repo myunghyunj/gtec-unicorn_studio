@@ -135,12 +135,27 @@ jobs:
         with:
           arch: x64
 
+      - name: Install and verify NSIS (makensis) for Windows installer
+        shell: pwsh
+        run: |
+          $nsisDir = "C:\Program Files (x86)\NSIS"
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $nsisDir "makensis.exe"))) {
+            choco install nsis --no-progress -y
+          }
+          if (Test-Path $nsisDir) {
+            $env:PATH = "$nsisDir;$env:PATH"
+            Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+          }
+          makensis /VERSION
+          if ($LASTEXITCODE -ne 0) { throw "makensis /VERSION failed with exit code $LASTEXITCODE" }
+
       - name: Build & verify GNCL-compliant Windows .exe, portable .zip, and NSIS -setup.exe
         shell: pwsh
         env:
           PYTHONUTF8: "1"
         run: |
           .venv/Scripts/python.exe packaging/build_windows.py --out-dir dist/windows
+          if ($LASTEXITCODE -ne 0) { throw "build_windows.py failed with exit code $LASTEXITCODE" }
           $zipFiles = @(Get-ChildItem dist/windows/*-windows-x64.zip)
           $setupFiles = @(Get-ChildItem dist/windows/*-setup.exe)
           if ($zipFiles.Count -ne 1 -or $setupFiles.Count -ne 1) {
