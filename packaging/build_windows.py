@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -86,9 +88,12 @@ ALLOWLISTED_COMMON_NESTED_FILES = (
     "docs/CONTRIBUTING.md",
     "docs/CUSTOM_PLUGINS.md",
     "docs/DOODLE_PLUGIN_SPEC.md",
+    "docs/GUIDED_DEMO.md",
     "docs/PLUGIN_ARCHITECTURE.md",
     "docs/THIRD_PARTY_NOTICES.md",
     "docs/USER_GUIDE.md",
+    "docs/previews/doodle-guided-demo.png",
+    "docs/previews/doodle-guided-trace.png",
     "docs/previews/liquid-glass-inspector-dark.png",
     "docs/previews/liquid-glass-inspector.png",
     "docs/previews/liquid-glass-window-dark.png",
@@ -109,6 +114,9 @@ ALLOWLISTED_COMMON_NESTED_FILES = (
     "plugins/doodle_jump/hud_widgets.py",
     "plugins/doodle_jump/plugin.json",
     "plugins/doodle_jump/plugin.py",
+    "plugins/doodle_jump/protocol_adapter.py",
+    "plugins/doodle_jump/protocol_analysis.py",
+    "plugins/doodle_jump/protocol_core.py",
     "plugins/doodle_jump/session_tape.py",
     "plugins/doodle_jump/workspace.py",
 )
@@ -390,6 +398,22 @@ def compile_windows_launcher(build_dir: Path) -> Path:
         check=True,
     )
     verify_pe_amd64(exe_path)
+    version = project_version()
+    # Read the compiled VERSIONINFO resource using the native Windows API via .NET.
+    probe = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+         "$v = (Get-Item -LiteralPath $env:UNICORN_BUILT_LAUNCHER).VersionInfo; "
+         "@{file=$v.FileVersion; product=$v.ProductVersion; "
+         "file_numeric=(@($v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart) -join '.'); "
+         "product_numeric=(@($v.ProductMajorPart,$v.ProductMinorPart,$v.ProductBuildPart,$v.ProductPrivatePart) -join '.')}"
+         " | ConvertTo-Json -Compress"],
+        env={**os.environ, "UNICORN_BUILT_LAUNCHER": str(exe_path)},
+        capture_output=True, text=True, check=True,
+    )
+    expected = {"file": version + ".0", "product": version,
+                "file_numeric": version + ".0", "product_numeric": version + ".0"}
+    if json.loads(probe.stdout) != expected:
+        raise RuntimeError(f"Compiled Windows launcher version mismatch: {probe.stdout.strip()} (expected {expected})")
     return exe_path
 
 

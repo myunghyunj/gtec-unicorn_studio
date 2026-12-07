@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import contextlib
 import copy
+from collections import Counter
+import json
 import math
 import os
 import sys
@@ -42,6 +44,9 @@ from .engine import (  # noqa: E402
 )
 
 
+from .protocol_analysis import PROTOCOL_MEMBER, index_rows, merge_metadata, merge_protocol
+
+
 class GameSessionTape:
     """Thread-safe recorder of game events, 10 Hz alpha estimates, and ~20 Hz game states."""
 
@@ -62,6 +67,8 @@ class GameSessionTape:
         self._game_states: list[dict[str, Any]] = []
         self._last_state_mono_s: float | None = None
         self._game_manifest: dict[str, Any] = {}
+        self._protocol_rows: dict[tuple[str, int], dict] = {}
+        self._protocol_metadata: dict[str, Any] = {}
 
     @property
     def recording(self) -> bool:
@@ -87,6 +94,8 @@ class GameSessionTape:
             self._last_tracker_seg_id = None
             self._last_alpha_end_idx = None
             self._game_states.clear()
+            self._protocol_rows.clear()
+            self._protocol_metadata.clear()
             self._last_state_mono_s = None
             self._game_manifest = (
                 sanitize_for_json(dict(game_metadata)) if game_metadata is not None else {}
@@ -280,9 +289,25 @@ class GameSessionTape:
             self._game_states.append(sanitize_for_json(dict(state_snapshot)))
             return True
 
+    def record_protocol_snapshot(self, snapshot: Mapping[str, Any]) -> None:
+        """Freeze a guided run onto this raw tape; a borrowed tape may contain several runs."""
+        with self._lock:
+            if not self._recording:
+                return
+            incoming = index_rows(snapshot.get("protocol_rows", ()))
+            for key, row in incoming.items():
+                if key in self._protocol_rows and self._protocol_rows[key] != row:
+                    raise ValueError(f"Conflicting Guided Demo record {key[0]}#{key[1]}")
+            self._protocol_rows.update(incoming)
+            self._protocol_metadata = merge_metadata(
+                self._protocol_metadata, sanitize_for_json(snapshot.get("protocol_metadata", {}))
+            )
+
     def _build_payload_locked(self) -> dict[str, Any]:
         alpha_arr = np.asarray(self._alpha_rows, dtype=np.float64) if self._alpha_rows else None
         return {
+            **({"protocol_rows": copy.deepcopy(list(self._protocol_rows.values())),
+                "protocol_metadata": copy.deepcopy(self._protocol_metadata)} if self._protocol_rows else {}),
             "events": copy.deepcopy(self._events),
             "alpha_10hz": alpha_arr,
             "game_state": copy.deepcopy(self._game_states),
@@ -318,6 +343,19 @@ def enrich_gteg_with_game_session(
         return _enrich_gteg_with_game_session_locked(target, tape_payload, game_manifest=game_manifest)
 
 
+def _row_fingerprint(row: Mapping, *, event: bool = False) -> str:
+    contents = {k: v for k, v in row.items() if k != "event_id"} if event else row
+    return json.dumps(contents, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _previously_saved(fingerprint: str, remaining: Counter) -> bool:
+    # A retry can contain genuinely identical events. Match their multiplicity.
+    if remaining[fingerprint]:
+        remaining[fingerprint] -= 1
+        return True
+    return False
+
+
 def _enrich_gteg_with_game_session_locked(
     target: Path,
     tape_payload: Mapping[str, Any],
@@ -325,6 +363,13 @@ def _enrich_gteg_with_game_session_locked(
     game_manifest: Mapping[str, Any] | None = None,
 ) -> Path:
     session = read_gteg(target, verify_checksums=True)
+    expected = tape_payload.get("expected_recording")
+    if expected is not None:
+        if not isinstance(expected, Mapping) or not expected or any(
+            k not in {"start_mono_s", "created_utc_iso"} or v is None or session.manifest.get(k) != v
+            for k, v in expected.items()
+        ):
+            raise ValueError("Raw recording identity changed; retained Doodle data belongs to another capture")
 
     # 1. Merge events
     merged_events: list[dict[str, Any]] = copy.deepcopy(session.events)
@@ -340,11 +385,14 @@ def _enrich_gteg_with_game_session_locked(
         )
         + 1
     )
+    event_matches = Counter(_row_fingerprint(ev, event=True) for ev in merged_events)
     for raw_ev in (tape_payload.get("events") or []):
         if isinstance(raw_ev, Mapping):
             ev = sanitize_for_json(dict(raw_ev))
-            ev["event_id"] = next_id
             ev.setdefault("block_index", 0)
+            if _previously_saved(_row_fingerprint(ev, event=True), event_matches):
+                continue
+            ev["event_id"] = next_id
             next_id += 1
             merged_events.append(ev)
 
@@ -386,14 +434,24 @@ def _enrich_gteg_with_game_session_locked(
                         else:
                             arr_bounded[k, 0] = float(norm_seg)
                             arr_bounded[k, 3] = float(HOP_SAMPLES)
-                merged_alpha = np.ascontiguousarray(arr_bounded, dtype=np.float64)
-                used_new_alpha = True
+                if merged_alpha is None or not len(merged_alpha):
+                    merged_alpha = np.ascontiguousarray(arr_bounded)
+                    used_new_alpha = True
+                elif merged_alpha.dtype.names is None and tuple(session.alpha_10hz_columns or ()) == ALPHA_10HZ_COLUMNS:
+                    # Preserve previously stored estimates and only append unseen recorded endpoints.
+                    present = set(merged_alpha[:, 2])
+                    extra = arr_bounded[[end not in present for end in arr_bounded[:, 2]]]
+                    if len(extra):
+                        combined = np.concatenate((merged_alpha, extra))
+                        merged_alpha = combined[np.argsort(combined[:, 2], kind="stable")]
+                # Preserve a legacy extended/structured alpha member in its native schema.
 
     # 3. Merge optional game_state.jsonl snapshots
     tape_states_raw = tape_payload.get("game_state")
     merged_game_state: list[dict[str, Any]] | None
     if tape_states_raw is not None:
         base_states = copy.deepcopy(session.game_state) if session.game_state else []
+        state_matches = Counter(_row_fingerprint(st) for st in base_states)
         for st in tape_states_raw:
             if isinstance(st, Mapping):
                 st_clean = sanitize_for_json(dict(st))
@@ -403,7 +461,8 @@ def _enrich_gteg_with_game_session_locked(
                         st_clean["sample_index"] = max(0, min(int(session.sample_count) - 1, s_idx))
                     else:
                         st_clean["sample_index"] = None
-                base_states.append(st_clean)
+                if not _previously_saved(_row_fingerprint(st_clean), state_matches):
+                    base_states.append(st_clean)
         merged_game_state = base_states if base_states else session.game_state
     else:
         merged_game_state = session.game_state
@@ -433,9 +492,9 @@ def _enrich_gteg_with_game_session_locked(
     if isinstance(session.manifest.get("game"), Mapping):
         merged_game_meta.update(sanitize_for_json(dict(session.manifest["game"])))
     if isinstance(tape_payload.get("game_manifest"), Mapping):
-        merged_game_meta.update(sanitize_for_json(dict(tape_payload["game_manifest"])))
+        merged_game_meta = merge_metadata(merged_game_meta, sanitize_for_json(dict(tape_payload["game_manifest"])))
     if isinstance(game_manifest, Mapping):
-        merged_game_meta.update(sanitize_for_json(dict(game_manifest)))
+        merged_game_meta = merge_metadata(merged_game_meta, sanitize_for_json(dict(game_manifest)))
 
     fs_raw = session.manifest.get("sample_rate_hz")
     fs_meta = (
@@ -494,13 +553,24 @@ def _enrich_gteg_with_game_session_locked(
         cal_obj.setdefault("used_all_valid_fallback", False)
         merged_game_meta.setdefault("used_all_valid_fallback", bool(cal_obj["used_all_valid_fallback"]))
 
+    extra_members = dict(session.extra_members or {})
+    if tape_payload.get("protocol_rows"):
+        blob, protocol_meta = merge_protocol(
+            session, tape_payload["protocol_rows"], tape_payload.get("protocol_metadata", {})
+        )
+        extra_members[PROTOCOL_MEMBER] = blob
+        merged_game_meta["protocol"] = protocol_meta
     manifest_extra["game"] = merged_game_meta
+    if (merged_events == session.events and merged_game_state == session.game_state
+            and merged_alpha is session.alpha_10hz and merged_game_meta == session.manifest.get("game")
+            and extra_members == (session.extra_members or {})):
+        return target
 
     extra_kw: dict[str, Any] = {}
     if getattr(session, "counters_u32", None) is not None:
         extra_kw["counters_u32"] = session.counters_u32
-    if getattr(session, "extra_members", None):
-        extra_kw["extra_members"] = session.extra_members
+    if extra_members:
+        extra_kw["extra_members"] = extra_members
 
     return write_gteg(
         target,

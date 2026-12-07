@@ -40,9 +40,11 @@ from nf_doodle_replay import resolve_gteg_channel_layout
 if __package__:
     from .engine import SENSITIVITY_PRESETS, WORLD_WIDTH, DoodleJumpEngine
     from .session_tape import enrich_gteg_with_game_session
+    from .protocol_analysis import read_protocol
 else:
     from engine import SENSITIVITY_PRESETS, WORLD_WIDTH, DoodleJumpEngine  # type: ignore[no-redef]
     from session_tape import enrich_gteg_with_game_session  # type: ignore[no-redef]
+    from plugins.doodle_jump.protocol_analysis import read_protocol
 
 
 def _finite_pos(val: Any, fallback: float) -> float:
@@ -71,6 +73,53 @@ class _ArchiveTimeline:
         default_snapshot_fn: Optional[Callable[[float], dict[str, Any]]] = None,
     ) -> None:
         self.session = session
+        protocol = read_protocol(session)
+        self.protocol_status = protocol.status
+        self.protocol_message = protocol.message
+        self.protocol_summaries = protocol.summaries
+        self.protocol_metadata = protocol.metadata
+        # The adapter closes its measurement ledger at completion, while the terminal
+        # screen can remain displayed on a borrowed capture. Track display separately.
+        displays: list[tuple[float, dict]] = []
+        self._presentation_ends = {}
+        for row in protocol.rows:
+            event = row.get("event")
+            mode = row.get("presentation")
+            if row["record_type"] == "phase":
+                onset = row.get("acknowledged_onset_s")
+                if event == "scene_presented":
+                    displays.append((onset, row))
+                elif event in ("phase_end", "ready_end") and mode != "complete":
+                    end = row.get("actual_presentation_end_s")
+                    if isinstance(end, (float, int)):
+                        key = row["protocol_run_id"], row.get("request_id"), onset, mode
+                        self._presentation_ends[key] = end
+            elif row["record_type"] == "run" and event == "end" and row.get("status") == "aborted":
+                # Older guided archives have a lifecycle end rather than a paint
+                # acknowledgement for abort. Keep that provenance visible in replay.
+                end = row.get("time_s")
+                if isinstance(end, (int, float)) and math.isfinite(end):
+                    displays.append((end, {"presentation": "aborted", "protocol_run_id": row["protocol_run_id"],
+                                           "display_time_s": end, "timing_source": "run_end",
+                                           "reason": row.get("reason")}))
+
+        if protocol.status in ("available", "absent"):
+            previous = None
+            for snapshot in session.game_state or ():
+                mode = snapshot.get("guided_presentation")
+                run_id = snapshot.get("guided_run_id")
+                key = mode, run_id
+                sampled = snapshot.get("mono_s")
+                if (key != previous and mode in ("aborted", "complete", "instructions", "free_play")
+                        and isinstance(sampled, (int, float)) and math.isfinite(sampled)):
+                    # Explicit mode switches bound a terminal view on a continuing raw capture.
+                    displays.append((sampled, {"presentation": mode, "protocol_run_id": run_id,
+                                               "display_time_s": sampled, "timing_source": "game_state",
+                                               "guided_message": snapshot.get("guided_message")}))
+                previous = key
+        displays.sort(key=lambda item: item[0])
+        self._onsets = [onset for onset, _ in displays]
+        self._presentations = [row for _, row in displays]
         self.raw_eeg = session.raw_eeg
         self.timestamps = session.timestamps
         self.eeg_col_indices, self.tel_col_indices = resolve_gteg_channel_layout(session)
@@ -134,6 +183,10 @@ class _ArchiveTimeline:
             )
         else:
             self.duration_s = self.n_samples / self.fs_hz
+
+        if self._onsets:
+            # Software presentation may follow the final received scan by a render frame.
+            self.duration_s = max(self.duration_s, self._onsets[-1] - self.start_mono_s)
 
         self.source_mode: str = str(session.manifest.get("source_mode") or "unknown")
         dev = session.manifest.get("device")
@@ -277,7 +330,7 @@ class _ArchiveTimeline:
                         po8_valid=po8_ok,
                     )
                 )
-        elif self.n_samples >= 500:
+        elif self.n_samples >= 500 and self.protocol_status == "absent":
             tracker = PosteriorAlphaTracker(sampling_rate=self.fs_hz)
             for i0 in range(0, self.n_samples, 25):
                 i1 = min(self.n_samples, i0 + 25)
@@ -318,7 +371,7 @@ class _ArchiveTimeline:
                 (dict(s) for s in session.game_state if isinstance(s, dict)),
                 key=lambda d: _safe_mono(d, self.start_mono_s),
             )
-        else:
+        elif self.protocol_status == "absent":
             preview_engine = DoodleJumpEngine(
                 seed=2026,
                 baseline_uv2=self.base_uv2,
@@ -482,6 +535,18 @@ class _ArchiveTimeline:
         ac_ptp = compute_ac_bandpass_ptp_uv(contig, fs_hz=self.fs_hz, eval_samples=win_1s)
         return ac_ptp, raw_ptp, "bandpass_1_40hz"
 
+    def presentation_at(self, mono_s: float) -> dict | None:
+        pos = bisect.bisect_right(self._onsets, mono_s) - 1
+        if pos < 0:
+            return None
+        row = self._presentations[pos]
+        mode = row.get("presentation")
+        key = (row.get("protocol_run_id"), row.get("request_id"), row.get("acknowledged_onset_s"), mode)
+        end = self._presentation_ends.get(key)
+        if mode == "free_play" or (end is not None and mono_s >= end):
+            return None
+        return dict(row)
+
     def state_at(
         self,
         t_rel_s: float,
@@ -514,6 +579,8 @@ class _ArchiveTimeline:
                     if (
                         nxt.get("state") == "playing"
                         and nxt.get("round_index") == snap.get("round_index")
+                        and nxt.get("world_mode", "game") == snap.get("world_mode", "game")
+                        and bisect.bisect_right(self._onsets, m0) == bisect.bisect_right(self._onsets, m1)
                         and 0.0 < dt_seg <= 0.25
                         and m0 <= target_mono <= m1
                     ):
@@ -577,7 +644,7 @@ class _ArchiveTimeline:
                     snap["signal_ok"] = False
                     snap["pause_reason"] = "Invalid or missing EEG scan"
 
-        if a_pos >= 0 and snap.get("oz_uv2") is None and not pre_first_state:
+        if self.protocol_status == "absent" and a_pos >= 0 and snap.get("oz_uv2") is None and not pre_first_state:
             est = self.alpha_ests[a_pos]
             snap["po7_uv2"] = est.po7_uv2 if math.isfinite(est.po7_uv2) else None
             snap["oz_uv2"] = est.oz_uv2 if math.isfinite(est.oz_uv2) else None
@@ -672,7 +739,16 @@ class _ArchiveTimeline:
             else:
                 cal_detail = f"Stabilizing initial 2.0 s · Buffer: {buf_fill}/500"
 
+        presentation = self.presentation_at(target_mono)
+        if presentation is not None:
+            snap["protocol_presentation"] = presentation
+        else:
+            snap.pop("protocol_presentation", None)
+        run_id = presentation.get("protocol_run_id") if presentation else None
+        terminal = presentation is not None and presentation.get("presentation") in ("complete", "aborted")
         return {
+            "protocol_presentation": presentation, "protocol_run_id": run_id,
+            "protocol_summary": self.protocol_summaries.get(run_id) if terminal else None,
             "t_rel_s": t_clamped,
             "target_mono_s": target_mono,
             "sample_index": sample_idx,

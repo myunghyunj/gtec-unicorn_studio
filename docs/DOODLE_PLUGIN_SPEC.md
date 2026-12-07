@@ -1,5 +1,7 @@
 # Doodle Jump Neurofeedback Viewer Plugin — Authoritative Specification
 
+Version 1.1 adds a recorded Guided Demo alongside Free Play. The [Guided Demo operator guide](GUIDED_DEMO.md) describes its calibration, feedback eligibility, archive extension and replay. The legacy calibration and ordinary game behavior below apply to Free Play.
+
 **Status:** Active Specification (v1.5 — De-Monolithed DSP/Engine/UI Package & Multi-Plugin SDK Alignment)  
 **Owner:** `plugin_final-project`  
 **Companion Architecture Guide:** `PLUGIN_ARCHITECTURE.md` (`eeg_plugin_catalog.py`, `eeg_plugin_host.py`, `eeg_plugin_sdk.py`, `eeg_nf_dsp.py`)  

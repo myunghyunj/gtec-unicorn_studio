@@ -42,6 +42,20 @@ if [[ -f "${APP_BUNDLE}/Contents/Resources/AppIcon.icns" ]]; then
     cp "${APP_BUNDLE}/Contents/Resources/AppIcon.icns" "${STAGED_APP}/Contents/Resources/AppIcon.icns"
 fi
 
+# Check the metadata that will actually be signed, against the shipped project version.
+PYTHONPATH="${ROOT_DIR}/src" python3 - "${ROOT_DIR}" "${STAGED_APP}" <<'PYTHON'
+import plistlib
+import sys
+from pathlib import Path
+from eeg_updates import _pyproject_version
+
+expected = _pyproject_version(Path(sys.argv[1]))
+with (Path(sys.argv[2]) / "Contents" / "Info.plist").open("rb") as stream:
+    info = plistlib.load(stream)
+if not expected or any(info.get(key) != expected for key in ("CFBundleVersion", "CFBundleShortVersionString")):
+    raise SystemExit(f"CFBundleVersion and CFBundleShortVersionString must both equal {expected!r}")
+PYTHON
+
 xattr -cr "${STAGED_APP}"
 cc -arch "${ARCH}" -mmacosx-version-min="${MIN_MACOS}" -Os \
     "${STAGED_APP}/Contents/Resources/launcher.c" \

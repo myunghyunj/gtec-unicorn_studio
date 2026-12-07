@@ -762,6 +762,14 @@ def summarize_doodle_session(gteg_path: Path | str) -> dict[str, Any]:
         "n_game_states": int(n_game_states),
         "n_events": len(events),
     }
+    from plugins.doodle_jump.protocol_analysis import read_protocol
+
+    protocol = read_protocol(session)
+    summary["guided_demo"] = {
+        "status": protocol.status,
+        "message": protocol.message,
+        "runs": protocol.summaries,
+    }
     return sanitize_for_json(summary)
 
 
@@ -1356,6 +1364,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to write strict RFC-8259 JSON session summary.",
     )
+    parser.add_argument(
+        "--summary-only", action="store_true",
+        help="Print the JSON summary without rendering a movie. Use --summary-json to save a new file.",
+    )
     return parser
 
 
@@ -1384,6 +1396,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(f"--out-mp4 must end with .mp4: {args.out_mp4}")
     if args.summary_json is not None and args.summary_json.exists() and args.summary_json.is_dir():
         parser.error(f"--summary-json must be a file path, not a directory: {args.summary_json}")
+
+    if args.summary_only:
+        if args.out_mp4 is not None:
+            parser.error("--summary-only cannot be combined with --out-mp4")
+        try:
+            result = summarize_doodle_session(gteg_path)
+            if args.summary_json is None:
+                print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
+            else:
+                _validate_no_path_collisions(gteg_path, [("--summary-json", args.summary_json)])
+                # Publish the complete JSON without replacing an existing export.
+                output = args.summary_json.resolve()
+                output.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+                    staged = Path(temp) / "summary.json"
+                    _atomic_write_json(staged, result)
+                    os.link(staged, output)
+        except (OSError, ValueError) as exc:
+            print(f"Could not export summary: {exc}", file=sys.stderr)
+            return 1
+        return 0
 
     effective_out_mp4 = (
         args.out_mp4

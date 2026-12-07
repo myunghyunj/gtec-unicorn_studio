@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import plistlib
 import os
 from pathlib import Path
 import re
@@ -282,6 +284,62 @@ def create_plugin(**_kwargs):
                 )
                 self.assertGreater(img_path.stat().st_size, 4096)
 
+    def test_release_ref_metadata_and_exact_asset_contract(self) -> None:
+        from scripts.check_release_version import project_version, validate_assets, validate_release_ref
+        from plugins.doodle_jump.plugin import PLUGIN_MANIFEST
+        from nf_doodle_plugin import PLUGIN_MANIFEST as facade_manifest
+        from eeg_updates import BUNDLED_RELEASE_NOTES
+
+        version = project_version()
+        tag = "v" + version
+        validate_release_ref("refs/tags/" + tag, tag, version)
+        validate_release_ref("refs/heads/candidate", "candidate", version)
+        for ref, name, canonical in (
+            ("refs/tags/v0.0.0", "v0.0.0", version),
+            ("refs/tags/v0.0.0", tag, version),
+            ("refs/heads/candidate", "candidate", "bad version"),
+        ):
+            with self.subTest(ref=ref, name=name), self.assertRaises(ValueError):
+                validate_release_ref(ref, name, canonical)
+
+        plugin = json.loads((REPO_ROOT / "plugins/doodle_jump/plugin.json").read_text(encoding="utf-8"))
+        for manifest in (plugin, PLUGIN_MANIFEST, facade_manifest):
+            self.assertEqual(manifest["version"], version)
+            self.assertEqual(manifest["description"], plugin["description"])
+        self.assertIn(version, BUNDLED_RELEASE_NOTES)
+        with (REPO_ROOT / "Unicorn-Viewer.app/Contents/Info.plist").open("rb") as stream:
+            plist = plistlib.load(stream)
+        self.assertEqual(plist["CFBundleShortVersionString"], version)
+        self.assertEqual(plist["CFBundleVersion"], version)
+        resource = (REPO_ROOT / "packaging/unicorn_viewer.rc").read_text(encoding="utf-8")
+        native = version.replace(".", ",") + ",0"
+        for key in ("FILEVERSION", "PRODUCTVERSION"):
+            self.assertRegex(resource, r"(?m)^" + key + r"\s+" + native + r"$")
+        self.assertRegex(resource, r'VALUE "FileVersion",\s+"' + re.escape(version) + r'\.0"')
+        self.assertRegex(resource, r'VALUE "ProductVersion",\s+"' + re.escape(version) + r'"')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for suffix in ("macos-arm64.dmg", "windows-x64.zip", "windows-x64-setup.exe"):
+                name = f"unicorn-viewer-{version}-{suffix}"
+                (directory / name).touch()
+                (directory / (name + ".sha256")).write_text("a" * 64 + "  " + name + "\n", encoding="ascii")
+            validate_assets(directory, version)
+            with self.assertRaises(ValueError):
+                validate_assets(directory, "0.0.0")
+            extra = directory / "extra.bin"
+            extra.touch()
+            with self.assertRaises(ValueError):
+                validate_assets(directory, version)
+            extra.unlink()
+            sidecar = next(directory.glob("*.sha256"))
+            sidecar.write_text("a" * 64 + "  wrong.zip\n", encoding="ascii")
+            with self.assertRaises(ValueError):
+                validate_assets(directory, version)
+            sidecar.unlink()
+            with self.assertRaises(ValueError):
+                validate_assets(directory, version)
+
     def test_windows_and_macos_packaging_pipeline_and_gncl_guardrails(self) -> None:
         def _load_mod(name: str, path: Path):
             spec = importlib.util.spec_from_file_location(name, path)
@@ -461,6 +519,11 @@ def create_plugin(**_kwargs):
                 f"NSIS uninstaller missing explicit Delete for managed file {rel}",
             )
 
+        for rel in build_win.ALLOWLISTED_COMMON_NESTED_FILES:
+            if rel.startswith("plugins/"):
+                managed_plugin = rel.replace("/", "\\")
+                self.assertIn(f'Delete "$INSTDIR\\{managed_plugin}"', nsi_text)
+
         # 2. Missing NSIS fails non-zero unless --skip-installer is passed
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
@@ -484,6 +547,35 @@ def create_plugin(**_kwargs):
             ver_py310 = build_win.project_version(REPO_ROOT)
         self.assertEqual(ver_normal, ver_py310)
         self.assertRegex(ver_py310, r"^\d+\.\d+\.\d+")
+
+    @unittest.skipUnless(sys.platform == "darwin", "Requires native signed macOS staging")
+    def test_macos_builder_preserves_unrelated_hdiutil_failure(self) -> None:
+        from scripts.check_release_version import project_version
+
+        with tempfile.TemporaryDirectory() as td:
+            directory = Path(td)
+            command = directory / "hdiutil"
+            command.write_text(
+                "#!/bin/sh\n"
+                "echo \"$1\" >> \"$DMG_TEST_LOG\"\n"
+                "echo 'hdiutil: create failed - No space left on device' >&2\n"
+                "exit 42\n",
+                encoding="utf-8",
+            )
+            command.chmod(0o755)
+            calls = directory / "calls.log"
+            env = dict(os.environ, PATH=str(directory) + os.pathsep + os.environ["PATH"], DMG_TEST_LOG=str(calls))
+            out = directory / "out"
+            out.mkdir()
+            prior = out / f"unicorn-viewer-{project_version()}-macos-arm64.dmg"
+            prior.write_bytes(b"previous build")
+            completed = subprocess.run(
+                [str(REPO_ROOT / "packaging/build_macos_dmg.sh"), "--skip-app-build", str(out)],
+                env=env, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(completed.returncode, 42, completed.stderr)
+            self.assertEqual(calls.read_text().splitlines(), ["create"])
+            self.assertEqual(prior.read_bytes(), b"previous build")
 
     def test_macos_app_deployment_target_arm64_and_minos_14(self) -> None:
         build_app_sh = (REPO_ROOT / "scripts" / "build_macos_app.sh").read_text(encoding="utf-8")

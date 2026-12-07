@@ -144,6 +144,7 @@ ALLOWLIST_FILES=(
   "docs/CONTRIBUTING.md"
   "docs/CUSTOM_PLUGINS.md"
   "docs/DOODLE_PLUGIN_SPEC.md"
+  "docs/GUIDED_DEMO.md"
   "docs/PLUGIN_ARCHITECTURE.md"
   "docs/THIRD_PARTY_NOTICES.md"
   "docs/USER_GUIDE.md"
@@ -153,6 +154,8 @@ ALLOWLIST_FILES=(
   "scripts/build_macos_app.sh"
   # Assets, documentation preview screenshots & built-in plugins
   "assets/logo.png"
+  "docs/previews/doodle-guided-demo.png"
+  "docs/previews/doodle-guided-trace.png"
   "docs/previews/liquid-glass-inspector-dark.png"
   "docs/previews/liquid-glass-inspector.png"
   "docs/previews/liquid-glass-window-dark.png"
@@ -173,6 +176,9 @@ ALLOWLIST_FILES=(
   "plugins/doodle_jump/hud_widgets.py"
   "plugins/doodle_jump/plugin.json"
   "plugins/doodle_jump/plugin.py"
+  "plugins/doodle_jump/protocol_adapter.py"
+  "plugins/doodle_jump/protocol_analysis.py"
+  "plugins/doodle_jump/protocol_core.py"
   "plugins/doodle_jump/session_tape.py"
   "plugins/doodle_jump/workspace.py"
 )
@@ -276,6 +282,12 @@ stage_macos_payload() {
       "$dst_app/Contents/MacOS/UnicornViewer"
 
     xattr -cr "$dst_app" 2>/dev/null || true
+    for version_key in CFBundleVersion CFBundleShortVersionString; do
+      if [[ "$(plutil -extract "$version_key" raw "$dst_app/Contents/Info.plist")" != "$VERSION" ]]; then
+        echo "ERROR: Staged $version_key must equal $VERSION" >&2
+        exit 1
+      fi
+    done
     codesign --force --deep --sign - "$dst_app"
     codesign --verify --deep --strict "$dst_app"
     verify_macho_target "$dst_app/Contents/MacOS/UnicornViewer"
@@ -319,22 +331,36 @@ fi
 DMG_NAME="unicorn-viewer-${VERSION}-macos-arm64.dmg"
 DMG_PATH="$OUT_DIR/$DMG_NAME"
 
-STAGE_ROOT="$(mktemp -d /private/tmp/unicorn-viewer-dmg.XXXXXX)"
-cleanup() { rm -rf "$STAGE_ROOT"; }
+BUILD_ROOT="$(mktemp -d /private/tmp/unicorn-viewer-dmg.XXXXXX)"
+cleanup() { rm -rf "$BUILD_ROOT"; }
 trap cleanup EXIT
 
+STAGE_ROOT="$BUILD_ROOT/volume"
 BUNDLE_ROOT="$STAGE_ROOT/Unicorn Viewer"
-mkdir -p "$OUT_DIR"
-
+mkdir -p "$OUT_DIR" "$STAGE_ROOT"
 stage_macos_payload "$SOURCE_ROOT" "$BUNDLE_ROOT"
 
-rm -f "$DMG_PATH" "$DMG_PATH.sha256"
-hdiutil create \
-  -volname "Unicorn Viewer ${VERSION}" \
-  -srcfolder "$STAGE_ROOT" \
-  -ov -format UDZO \
-  "$DMG_PATH"
+volume_name="Unicorn Viewer ${VERSION}"
+image="$BUILD_ROOT/$DMG_NAME"
+if LC_ALL=C hdiutil create -volname "$volume_name" -srcfolder "$STAGE_ROOT" \
+    -ov -format UDZO "$image" 2>"$BUILD_ROOT/create.log"; then
+  cat "$BUILD_ROOT/create.log" >&2
+else
+  create_status=$?
+  cat "$BUILD_ROOT/create.log" >&2
+  if ! grep -Fxq 'hdiutil: create failed - Device not configured' "$BUILD_ROOT/create.log"; then
+    exit "$create_status"
+  fi
+  # Some native build environments cannot attach a virtual disk. This route
+  # writes HFS+ metadata and the same compressed UDZO format without mounting.
+  echo "Building HFS+ image without a virtual disk device (makehybrid + convert)."
+  hdiutil makehybrid -hfs -hfs-volume-name "$volume_name" \
+    -o "$BUILD_ROOT/payload.hfs.dmg" "$STAGE_ROOT"
+  hdiutil convert "$BUILD_ROOT/payload.hfs.dmg" -ov -format UDZO -o "$image"
+fi
 
+hdiutil verify "$image"
+mv -f "$image" "$DMG_PATH"
 (cd "$OUT_DIR" && shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256")
 echo "Built and verified $DMG_PATH"
 cat "${DMG_PATH}.sha256"

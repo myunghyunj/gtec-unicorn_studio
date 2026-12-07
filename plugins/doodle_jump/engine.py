@@ -129,6 +129,7 @@ class DoodleJumpEngine:
 
         self._rng: random.Random = random.Random(self._base_seed)
         self._state: str = "idle"
+        self._world_mode: str = "game"
         self._round_index: int = 0
         self._score: int = 0
         self._best_score: int = 0
@@ -337,6 +338,22 @@ class DoodleJumpEngine:
         self._calibration = None
         self._mode_baselines[self._channel_mode] = (self._baseline_uv2, self._target_uv2, None)
 
+    def reset_transient_control(self) -> None:
+        """Clear the previous reward and readings, preserving calibration and physics."""
+        self._boost_u = self._aura_level = 0.0
+        self._latest_alpha_uv2 = self._latest_alpha_ratio = None
+        self._latest_po7_uv2 = self._latest_oz_uv2 = self._latest_po8_uv2 = None
+
+    @property
+    def world_mode(self) -> str:
+        return self._world_mode
+
+    def leave_guided_world(self) -> None:
+        self.reset_transient_control()
+        self._world_mode = "game"
+        self._state = "idle"
+        self._reset_world(self._base_seed)
+
     def set_calibrating(self, active: bool) -> None:
         """Reflect active calibration state cleanly in snapshots when not mid-round."""
         if active:
@@ -377,7 +394,8 @@ class DoodleJumpEngine:
         self._score = 0
         self._next_milestone = MILESTONE_STEP
 
-        self._generate_platforms_up_to(self._world_height + 240.0)
+        if self._world_mode == "game":
+            self._generate_platforms_up_to(self._world_height + 240.0)
 
     def _generate_platforms_up_to(self, target_y: float) -> None:
         """Procedurally spawn guaranteed-reachable platforms up to ``target_y``."""
@@ -445,33 +463,79 @@ class DoodleJumpEngine:
             "detail": detail,
         }
 
+    def _begin_world(self, seed: int, *, guided: bool) -> None:
+        self._reset_world(seed)
+        if guided:
+            # The guided adapter owns manual pause and signal eligibility. A
+            # previous Free Play artifact hold must not latch the new world.
+            self._signal_ok = True
+        self._state = "playing" if self._signal_ok else "artifact_pause"
+        if self._signal_ok:
+            self._pause_reason = ""
+
+    def _jump_event(
+        self, kind: str, platform: Platform, mono_s: float | None, sample: int | None,
+    ) -> dict[str, Any]:
+        # Values come from the impulse just assigned by the physics step.
+        event = self._make_event(
+            "JUMP", condition=self._world_mode.upper(), mono_s=mono_s, recorded_sample_index=sample,
+            detail=f"kind={platform.kind} vy={self._player_vy:.1f} boost_u={self._boost_u:.3f}",
+        )
+        event.update(action_kind=kind, platform_kind=platform.kind,
+                     applied_boost=self._boost_u, jump_velocity=self._player_vy,
+                     spring_multiplier=SPRING_MULTIPLIER if platform.kind == "spring" else 1.0)
+        return event
+
+    def guided_preview(self, mode: str, mono_s: float) -> dict[str, Any]:
+        """First painted geometry, before the acknowledgement starts actual physics."""
+        if mode not in ("practice", "game"):
+            raise ValueError(f"unknown guided world {mode!r}")
+        preview = DoodleJumpEngine(seed=self._base_seed + self._round_index,
+                                   world_width=self._world_width, world_height=self._world_height,
+                                   channel_mode=self._channel_mode, baseline_uv2=self._baseline_uv2,
+                                   target_uv2=self._target_uv2, sensitivity=self._sensitivity)
+        if mode == "practice":
+            preview.start_practice(mono_s=mono_s)
+        else:
+            preview.start_round(guided=True, mono_s=mono_s)
+        snap = preview.snapshot(mono_s)
+        snap["round_index"] = self._round_index + (mode == "game")
+        snap["best_score"] = self._best_score
+        return snap
+
+    def start_practice(
+        self, *, mono_s: float | None = None, recorded_sample_index: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Automatically bounce on one stationary platform without opening a game round."""
+        self.reset_transient_control()
+        self._world_mode = "practice"
+        self._begin_world(self._base_seed, guided=True)
+        return [self._jump_event("launch", self._platforms[0], mono_s, recorded_sample_index)]
+
     def start_round(
         self,
         *,
         seed: int | None = None,
         mono_s: float | None = None,
         recorded_sample_index: int | None = None,
+        guided: bool = False,
     ) -> list[dict[str, Any]]:
-        """Start a new deterministic Doodle Jump round and emit ``ROUND_START``."""
+        """Start a deterministic game round, optionally recording a neutral guided launch."""
+        self._world_mode = "game"
+        if guided:
+            self.reset_transient_control()
         self._round_index += 1
-        round_seed = (
-            int(seed) if seed is not None else (self._base_seed + self._round_index - 1)
+        round_seed = int(seed) if seed is not None else self._base_seed + self._round_index - 1
+        self._begin_world(round_seed, guided=guided)
+        start = self._make_event(
+            "ROUND_START", mono_s=mono_s, recorded_sample_index=recorded_sample_index,
+            detail=f"round={self._round_index} seed={round_seed} baseline_uv2={self._baseline_uv2:.2f}",
         )
-        self._reset_world(round_seed)
-        if self._signal_ok:
-            self._state = "playing"
-            self._pause_reason = ""
-        else:
-            self._state = "artifact_pause"
-        return [
-            self._make_event(
-                "ROUND_START",
-                condition="GAME",
-                mono_s=mono_s,
-                recorded_sample_index=recorded_sample_index,
-                detail=f"round={self._round_index} seed={round_seed} baseline_uv2={self._baseline_uv2:.2f}",
-            )
-        ]
+        start.update(seed=round_seed, round_index=self._round_index, score=self._score)
+        events = [start]
+        if guided:
+            events.append(self._jump_event("launch", self._platforms[0], mono_s, recorded_sample_index))
+        return events
 
     def toggle_pause(
         self,
@@ -628,7 +692,7 @@ class DoodleJumpEngine:
         # 1. Horizontal steering + wrap-around
         ks = float(key_steer) if math.isfinite(float(key_steer)) else 0.0
         steer_total = ks + (self._tilt_steer if use_tilt else 0.0)
-        steer = max(-1.0, min(1.0, steer_total))
+        steer = max(-1.0, min(1.0, steer_total)) if self._world_mode == "game" else 0.0
         self._player_vx = steer * PLAYER_MOVE_SPEED
         if steer > 0.08:
             self._facing = 1
@@ -662,7 +726,8 @@ class DoodleJumpEngine:
         prev_y = self._player_y
         self._player_vy -= eff_gravity * dt_clamped
         self._player_y += self._player_vy * dt_clamped
-        self._player_x = (self._player_x + self._player_vx * dt_clamped) % self._world_width
+        if self._world_mode == "game":
+            self._player_x = (self._player_x + self._player_vx * dt_clamped) % self._world_width
 
         # 4. Landing collision detection (only when descending)
         if self._player_vy < 0.0:
@@ -684,15 +749,7 @@ class DoodleJumpEngine:
                     landed_plat.spring_triggered = True
                 self._player_vy = jump_vy
 
-                emitted.append(
-                    self._make_event(
-                        "JUMP",
-                        condition="GAME",
-                        mono_s=mono_s,
-                        recorded_sample_index=recorded_sample_index,
-                        detail=f"kind={landed_plat.kind} vy={jump_vy:.1f} boost_u={self._boost_u:.3f}",
-                    )
-                )
+                emitted.append(self._jump_event("landing", landed_plat, mono_s, recorded_sample_index))
                 if self._boost_u >= ALPHA_UPDRAFT_THRESHOLD:
                     emitted.append(
                         self._make_event(
@@ -703,6 +760,9 @@ class DoodleJumpEngine:
                             detail=f"boost_u={self._boost_u:.3f} ratio={(self._latest_alpha_ratio or 0.0):.2f}",
                         )
                     )
+
+        if self._world_mode == "practice":
+            return emitted
 
         # 5. Camera scroll, altitude score, milestones, and platform streaming
         scroll_anchor = self._camera_y + 0.45 * self._world_height
@@ -741,7 +801,7 @@ class DoodleJumpEngine:
                     mono_s=mono_s,
                     recorded_sample_index=recorded_sample_index,
                     detail=f"round={self._round_index} score={self._score} best={self._best_score}",
-                )
+                ) | {"round_index": self._round_index, "seed": self._active_seed, "score": self._score}
             )
 
         return emitted
@@ -782,6 +842,7 @@ class DoodleJumpEngine:
                     else None
                 ),
                 "state": self._state,
+                "world_mode": self._world_mode,
                 "round_index": int(self._round_index),
                 "score": int(self._score),
                 "best_score": int(self._best_score),

@@ -93,6 +93,7 @@ class _SaveRecording(QThread):
 class RecordControl(QObject):
     settled = Signal(bool)
     recordingStarted = Signal(object, float)
+    recordingSealed = Signal(str)
 
     def __init__(self, window, recorder, args, buffer=None):
         super().__init__(window)
@@ -299,6 +300,7 @@ class RecordControl(QObject):
             self.recorder.seal(end_reason=effective_reason)
         except TypeError:
             self.recorder.seal()
+        self.recordingSealed.emit(effective_reason)
         self.worker = _SaveRecording(
             self.recorder,
             path,

@@ -85,6 +85,7 @@ class AlphaEstimate:
     po8_valid: bool = True
     oz_window_clean: bool | None = None
     posterior_window_clean: bool | None = None
+    recorded_window_contiguous: bool | None = None
 
     @property
     def timestamp_s(self) -> float:
@@ -213,6 +214,7 @@ class PosteriorAlphaTracker:
         self._buf.clear()
         self._idx_buf.clear()
         self._rec_idx_buf.clear()
+        self._contiguous_recorded_samples = 0
         self._ch_valid_run, self._ch_unclipped_run, self._guard_clean_run = [0, 0, 0], [0, 0, 0], 0
         self._last_buf_counter = self._last_emit_end_idx = self._segment_origin_s = self._latest_estimate = None
         self._segment_sample_offset = self._samples_since_emit = 0
@@ -286,6 +288,15 @@ class PosteriorAlphaTracker:
                 self._valid_sample_count += 1
             self._buf.append(vals_t)
             self._idx_buf.append(sample_idx)
+            # The first and last indices can match even when an interior sample
+            # was never recorded. Track the run without changing legacy alpha rows.
+            previous_recorded = self._rec_idx_buf[-1] if self._rec_idx_buf else None
+            if rec_idx is None or rec_idx < 0:
+                self._contiguous_recorded_samples = 0
+            elif previous_recorded is None or rec_idx != previous_recorded + 1:
+                self._contiguous_recorded_samples = 1
+            else:
+                self._contiguous_recorded_samples += 1
             self._rec_idx_buf.append(rec_idx)
             self._last_buf_counter = cnt
             if self._segment_has_emitted:
@@ -346,6 +357,7 @@ class PosteriorAlphaTracker:
                     frame_arrival_mono_s=float(arrival_f), window_clean=win_clean,
                     po7_valid=po7_ok, oz_valid=oz_ok, po8_valid=po8_ok,
                     oz_window_clean=oz_clean, posterior_window_clean=post_clean,
+                    recorded_window_contiguous=self._contiguous_recorded_samples >= self._win_samples,
                 )
                 self._latest_estimate = est
                 emitted.append(est)

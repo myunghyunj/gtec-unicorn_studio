@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+from dataclasses import asdict
 from datetime import datetime, timezone
 import math
 from pathlib import Path
@@ -49,10 +50,66 @@ from gteg_format import GtegSession, read_gteg
 
 if __package__:
     from .engine import VALID_SENSITIVITY_PRESETS, DoodleJumpEngine
+    from .protocol_adapter import GuidedProtocolAdapter, annotate_tail_estimates
+    from .protocol_core import ProtocolConfig
+    from .protocol_analysis import summarize_run
     from .session_tape import GameSessionTape, enrich_gteg_with_game_session
 else:
     from engine import VALID_SENSITIVITY_PRESETS, DoodleJumpEngine  # type: ignore[no-redef]
+    from protocol_adapter import GuidedProtocolAdapter, annotate_tail_estimates  # type: ignore[no-redef]
+    from protocol_core import ProtocolConfig  # type: ignore[no-redef]
+    from protocol_analysis import summarize_run  # type: ignore[no-redef]
     from session_tape import GameSessionTape, enrich_gteg_with_game_session  # type: ignore[no-redef]
+
+
+class _SealedGuidedCapture:
+    """One sealed recording, including listener frames delivered after GUI teardown.
+
+    The host flushes its raw listeners before invoking the enricher. This object
+    owns only data and a DSP lock. Repeated save attempts reuse the same payload.
+    """
+
+    def __init__(self, raw_queue, tracker, guard, lock, tape, snapshot, manifest, identity):
+        self.raw_queue = raw_queue
+        self.tracker = tracker
+        self.guard = guard
+        self.lock = lock
+        self.tape = tape
+        self.snapshot = snapshot
+        self.manifest = manifest
+        self.identity = identity
+        self.frozen = None
+
+    def payload(self):
+        with self.lock:
+            if self.frozen is None:
+                tail = []
+                # The host has flushed all recorded frames. A still-connected
+                # headset can keep enqueuing unrecorded frames during this save.
+                for _ in range(self.raw_queue.qsize()):
+                    try:
+                        eeg, tel, arrival, rec_idx = self.raw_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    self.guard.update(eeg, tel, arrival)
+                    estimates = self.tracker.push_frame(
+                        eeg, tel, arrival, recorded_sample_index=rec_idx,
+                        sample_clean=self.guard.last_sample_clean,
+                    )
+                    for est in estimates:
+                        if est.recorded_sample_index is not None:
+                            self.tape.record_alpha_estimate(est)
+                            tail.append(est)
+                if self.snapshot and tail:
+                    self.tape.record_protocol_snapshot(
+                        annotate_tail_estimates(self.snapshot, tail, time.monotonic()))
+                self.frozen = self.tape.end_recording(), self.manifest
+            return self.frozen
+
+    def enrich(self, target):
+        payload, manifest = self.payload()
+        return enrich_gteg_with_game_session(target, dict(payload, expected_recording=self.identity),
+                                             game_manifest=manifest)
 
 
 class DoodleJumpWorkspace(QWidget):
@@ -67,6 +124,7 @@ class DoodleJumpWorkspace(QWidget):
         on_replay_mode_changed: Optional[Callable[[bool], None]] = None,
         guard_mode: str = "dry_cap", sensitivity: str = "balanced",
         frame_size: int = 10, debug_log_path: Optional[Path | str] = None,
+        clock: Optional[Callable[[], float]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         self._light: bool = False
@@ -106,6 +164,30 @@ class DoodleJumpWorkspace(QWidget):
         self.calibrator = BaselineCalibrator(duration_s=CALIBRATION_DURATION_S)
         self.engine = DoodleJumpEngine(seed=2026, sensitivity=sensitivity)
         self.tape = GameSessionTape(state_hz=20.0)
+        self._clock = clock or (lambda: time.monotonic())
+        self.protocol = GuidedProtocolAdapter(clock=self._clock, apply_alpha=lambda est: self.engine.apply_alpha_estimate(est),
+                                              reset_control=lambda: self.engine.reset_transient_control())
+        self.guided_mode = False
+        self._scene_request_sent = None
+        self._prepared_calibration = None
+        self._recording_token = None
+        self._recording_fingerprint = {}
+        self._recording_owned_generation = None
+        self._free_play_engine = None
+        self._guided_capture_id = None
+        self._sealed_capture = None
+        self._last_arrival_s = None
+        self._seen_queue_drops = 0
+        self._free_control_end = None
+        self._free_rearm_after = -math.inf
+        self._free_signal_blocked = False
+        self._free_guard_held = False
+        self._guided_attached_s = None
+        self._guided_hidden = None
+        self._guided_save_status = ""
+        self._guided_result_text = ""
+        self._recovery_note = ""
+        self._last_protocol_snapshot = None
         self._live_recorder_session: bool = False
         self._latest_rec_sample_idx: Optional[int] = None
         self._last_tick_mono_s: float = time.monotonic()
@@ -138,6 +220,17 @@ class DoodleJumpWorkspace(QWidget):
         self._host_replay = _HostReplayBridge()
 
         self._build_ui()
+        self.mode_combo.currentIndexChanged.connect(
+            lambda: self.set_guided_mode(self.mode_combo.currentData() == "guided"))
+        self.guided_start_button.clicked.connect(lambda: self.start_guided_demo())
+        self.guided_continue_button.clicked.connect(self.guided_continue)
+        self.guided_pause_button.clicked.connect(self.toggle_pause)
+        self.guided_finish_button.clicked.connect(self.guided_finish)
+        self.guided_round_button.clicked.connect(self.start_round)
+        self.guided_retry_save_button.clicked.connect(self.retry_guided_save)
+        self.guided_stop_button.clicked.connect(lambda: self.stop_guided_demo("participant_stop"))
+        self.canvas.scenePresented.connect(self._guided_scene_presented)
+        self._refresh_guided_controls()
         self.set_light(False)
         self.log_debug_event(
             "SESSION_INIT",
@@ -312,6 +405,28 @@ class DoodleJumpWorkspace(QWidget):
                 if is_light != self._light:
                     self.set_light(is_light)
 
+    def hideEvent(self, event):
+        # A stacked page switch or minimization interrupts a measured scene.
+        # A dock/pop-out can hide and reparent the same widget in one Qt turn.
+        if (self.protocol.attached and self.protocol.active_span is not None
+                and self.protocol.state == "running" and self._guided_hidden is None):
+            self._guided_hidden = (self.protocol.generation, self._clock(), self.window())
+        super().hideEvent(event)
+
+    def _guided_presentation_interrupted(self):
+        p = self.protocol
+        hidden = self._guided_hidden
+        if hidden is None:
+            return False
+        self._guided_hidden = None
+        generation, when, previous_window = hidden
+        if not p.attached or generation != p.generation:
+            return False
+        if self.isVisible() and not self.window().isMinimized() and self.window() is not previous_window:
+            return False
+        self.stop_guided_demo("presentation_hidden", now_s=when)
+        return True
+
     def set_popout_state(self, popped_out: bool) -> None:
         self._is_popped_out = bool(popped_out)
         self.popout_button.setText("Dock In Viewer" if self._is_popped_out else "Pop Out")
@@ -354,6 +469,7 @@ class DoodleJumpWorkspace(QWidget):
                 self._raw_queue.put_nowait(item)
             except queue.Full:
                 pass
+        self._last_arrival_s = self._clock()
         self._rx_frame_count += 1
         if tel_arr.ndim == 2 and tel_arr.shape[1] >= 9 and bool(np.any(tel_arr[:, 8] == 1.0)):
             self._valid_rx_frame_count += 1
@@ -398,47 +514,79 @@ class DoodleJumpWorkspace(QWidget):
             or (rec_ctrl is not None and getattr(rec_ctrl, "worker", None) is not None)
         )
 
-    def drain_raw_queue(self, *, update_engine: bool = True) -> tuple[list[AlphaEstimate], Optional[ArtifactStatus]]:
-        """Drain queued raw frames in exact 250 Hz sample order (thread-safe via `_dsp_lock`)."""
-        new_estimates: list[AlphaEstimate] = []
-        cal_eligible: list[AlphaEstimate] = []
-        last_status: Optional[ArtifactStatus] = None
-
+    def _drain_features(self):
+        """DSP only. Preserve the guard decision for each estimate in acquisition order."""
+        batch = []
+        last_status = None
         with self._dsp_lock:
             while True:
                 try:
-                    eeg, tel, arrival_mono_s, rec_idx = self._raw_queue.get_nowait()
+                    eeg, tel, arrival, rec_idx = self._raw_queue.get_nowait()
                 except queue.Empty:
                     break
-
                 if rec_idx is not None:
-                    self._latest_rec_sample_idx = rec_idx + max(0, len(eeg) - 1)
-
-                sample_clean = None
-                if update_engine:
-                    last_status = self.guard.update(eeg, tel, arrival_mono_s)
-                    sample_clean = self.guard.last_sample_clean
-
-                ests = self.tracker.push_frame(
-                    eeg, tel, arrival_mono_s, recorded_sample_index=rec_idx, sample_clean=sample_clean
+                    self._latest_rec_sample_idx = rec_idx + len(eeg) - 1
+                last_status = self.guard.update(eeg, tel, arrival)
+                estimates = self.tracker.push_frame(
+                    eeg, tel, arrival, recorded_sample_index=rec_idx,
+                    sample_clean=self.guard.last_sample_clean,
                 )
-                ch_mode = self.engine.channel_mode
-                for est in ests:
-                    new_estimates.append(est)
-                    if est.is_window_clean_for_mode(ch_mode) and not self.guard.in_hold:
-                        cal_eligible.append(est)
+                for est in estimates:
                     if not self._live_recorder_session or est.recorded_sample_index is not None:
                         self.tape.record_alpha_estimate(est)
-                    if update_engine:
-                        self.engine.apply_alpha_estimate(est)
+                    batch.append((est, self.guard.in_hold or not last_status.signal_ok))
+        return batch, last_status
 
-            self._pending_cal_estimates = cal_eligible
+    def _reset_free_feedback(self, now):
+        self.engine.reset_transient_control()
+        self._free_control_end = None
+        self._free_signal_blocked = True
+        self._free_rearm_after = max(self._free_rearm_after, now)
 
-        return new_estimates, last_status
+    def _route_free_feedback(self, batch, status):
+        now = self._clock()
+        policy = self.protocol.config
+        if (self._free_control_end is not None and now - self._free_control_end > policy.max_feedback_lag_s
+                or self._queue_drops != self._seen_queue_drops):
+            self._reset_free_feedback(now)
+        self._seen_queue_drops = self._queue_drops
+        for est, held in batch:
+            end = est.window_end_mono_s
+            if self._free_control_end is not None and end <= self._free_control_end:
+                continue
+            fresh = -policy.timestamp_tolerance_s <= now - end <= policy.max_feedback_lag_s
+            clean = est.is_window_clean_for_mode(self.engine.channel_mode)
+            if held or not clean or not fresh:
+                if not self._free_signal_blocked:
+                    self._reset_free_feedback(now)
+                continue
+            start = end - (self.tracker.win_samples - 1) / self.tracker.sampling_rate
+            if not self._free_guard_held and start >= self._free_rearm_after - 1e-9:
+                self.engine.apply_alpha_estimate(est)
+                self._free_control_end = end
+                self._free_signal_blocked = False
+        if status is not None:
+            held = self.guard.in_hold or not status.signal_ok
+            if held != self._free_guard_held:
+                self._reset_free_feedback(now)
+                self._free_guard_held = held
+
+    def drain_raw_queue(self, *, update_engine: bool = True) -> tuple[list[AlphaEstimate], Optional[ArtifactStatus]]:
+        """Legacy Free Play drain. Guided control belongs exclusively to the GUI tick."""
+        with self._dsp_lock:
+            batch, status = self._drain_features()
+            self._pending_cal_estimates = [
+                est for est, held in batch if not held and est.is_window_clean_for_mode(self.engine.channel_mode)
+            ]
+            if update_engine and not self.guided_mode:
+                self._route_free_feedback(batch, status)
+            return [est for est, _ in batch], status
 
     # --- Controls & Actions ---
 
     def set_channel_mode(self, mode: str) -> None:
+        if self.protocol.attached:
+            return
         if mode in ("oz", "posterior_mean"):
             cal_cancelled = False
             with self._dsp_lock:
@@ -462,6 +610,8 @@ class DoodleJumpWorkspace(QWidget):
             self.set_guard_mode(str(mode))
 
     def set_guard_mode(self, mode: str) -> None:
+        if self.protocol.attached:
+            return
         if mode in VALID_GUARD_MODES:
             with self._dsp_lock:
                 self.guard.set_guard_mode(mode)
@@ -482,6 +632,8 @@ class DoodleJumpWorkspace(QWidget):
             self.set_sensitivity(str(preset))
 
     def set_sensitivity(self, preset: str) -> None:
+        if self.protocol.attached:
+            return
         if preset in VALID_SENSITIVITY_PRESETS:
             with self._dsp_lock:
                 self.engine.set_sensitivity(preset)
@@ -505,14 +657,14 @@ class DoodleJumpWorkspace(QWidget):
         self.tilt_checkbox.setChecked(bool(enabled))
 
     def start_calibration(self) -> None:
-        if self._standalone_replay_only or self.calibrator.active:
+        if self.guided_mode or self._standalone_replay_only or self.calibrator.active:
             return
         if self._replay_mode:
             self.exit_replay_mode()
         self.toggle_calibration()
 
     def toggle_calibration(self) -> None:
-        if self._standalone_replay_only:
+        if self.guided_mode or self._standalone_replay_only:
             return
         if self._replay_mode:
             self.exit_replay_mode()
@@ -559,6 +711,11 @@ class DoodleJumpWorkspace(QWidget):
             self.status_note.setText(f"Baseline {result.baseline_median_uv2:.1f} µV² · Target {result.target_uv2:.1f} µV²{tag}")
 
     def start_round(self) -> None:
+        if self.guided_mode and not self._replay_mode:
+            if (self.protocol.state == "running" and self.protocol.presentation == "game"
+                    and self.engine.state == "game_over" and self.protocol.can_restart_round):
+                self._start_guided_world("game")
+            return
         if self._standalone_replay_only:
             self._toggle_replay_play()
             return
@@ -581,7 +738,7 @@ class DoodleJumpWorkspace(QWidget):
         self.log_debug_event("ROUND_START", f"round={r_idx} baseline={b_uv2:.2f} target={t_uv2:.2f} sensitivity={sens}")
 
     def start_round_and_record(self) -> None:
-        if self._standalone_replay_only:
+        if self.guided_mode or self._standalone_replay_only:
             return
         if self._replay_mode:
             self.exit_replay_mode()
@@ -599,6 +756,10 @@ class DoodleJumpWorkspace(QWidget):
         if self._replay_mode:
             self._toggle_replay_play()
             return
+        if self.guided_mode:
+            self.protocol.request_pause_or_resume()
+            self._refresh_guided_controls()
+            return
         now = time.monotonic()
         with self._dsp_lock:
             events = self.engine.toggle_pause(mono_s=now, recorded_sample_index=self._latest_rec_sample_idx)
@@ -608,40 +769,413 @@ class DoodleJumpWorkspace(QWidget):
         if self._on_toggle_popout_cb is not None:
             self._on_toggle_popout_cb()
 
+    # --- Guided Demo (GUI owner) ---
+
+    def set_guided_mode(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self.guided_mode or self._replay_mode or self._standalone_replay_only:
+            return
+        if self.protocol.attached or self.protocol.state == "waiting_for_recording":
+            self.stop_guided_demo("mode_change")
+        self.protocol.reset()
+        self.guided_mode = enabled
+        with QSignalBlocker(self.mode_combo):
+            self.mode_combo.setCurrentIndex(self.mode_combo.findData("guided" if enabled else "free_play"))
+        self.canvas.reset_visual_effects()
+        if enabled:
+            if self.calibrator.active:
+                self.calibrator.cancel()
+                self.engine.set_calibrating(False)
+            self._free_play_engine = self.engine
+            self.engine = DoodleJumpEngine(seed=2026)
+            self.canvas.set_presentation("instructions")
+        else:
+            self.engine = self._free_play_engine
+            self.set_channel_mode(self.engine.channel_mode)
+            self.canvas.set_presentation("free_play")
+        self._scene_request_sent = None
+        self._refresh_guided_controls()
+        if self.tape.recording:
+            mode = "instructions" if enabled else "free_play"
+            self.tape.record_game_state(self._presentation_snapshot(mode), force=True)
+
+    def _recorder(self):
+        viewer = self._resolve_host_viewer()
+        buffer = getattr(viewer, "buffer", None) or getattr(self._owner_plugin, "buffer", None)
+        return getattr(buffer, "recorder", None)
+
+    def _host_identity(self):
+        recorder = self._recorder()
+        if recorder is not None:
+            if not recorder.recording:
+                return None
+            session = getattr(recorder, "_session", None)
+            return id(session) if session is not None else self._recording_token
+        if self._is_recording_active_cb is not None and not self._is_recording_active_cb():
+            return None
+        return self._recording_token if self.tape.recording else None
+
+    def start_guided_demo(self, *, attach_existing: Optional[bool] = None) -> bool:
+        if (not self.guided_mode or self._replay_mode or self._standalone_replay_only
+                or self.protocol.attached or self.protocol.state == "waiting_for_recording"
+                or self._sealed_capture is not None or self._bt_error_active):
+            return False
+        viewer = self._resolve_host_viewer()
+        if getattr(getattr(viewer, "buffer", None), "is_replay", False):
+            return False
+        existing = self._host_identity()
+        if existing is not None:
+            if attach_existing is None:
+                attach_existing = QMessageBox.question(
+                    self, "Use current recording?", "Add this guided run to the current recording? "
+                    "The recording will continue after the run ends.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                ) == QMessageBox.StandardButton.Yes
+            if not attach_existing or existing != self._host_identity():
+                return False
+        elif self._is_host_recording_busy():
+            return False
+        config = ProtocolConfig(
+            practice_s=float(self.guided_practice_s.value()), game_s=float(self.guided_game_s.value()),
+            channel_mode=str(self.guided_channel_combo.currentData()),
+        )
+        self.set_channel_mode(config.channel_mode)
+        self.engine.set_sensitivity("balanced")
+        self.engine.leave_guided_world()
+        self._prepared_calibration = None
+        self._guided_save_status = ""
+        self._guided_result_text = ""
+        self._scene_request_sent = None
+        generation = self.protocol.request_start(config)
+        if generation is None:
+            return False
+        self._refresh_guided_controls()
+        if existing is not None:
+            self._attach_guided(generation, existing, owned=False)
+        else:
+            self._recording_owned_generation = generation
+            try:
+                if self._on_start_record_cb is not None:
+                    self._on_start_record_cb()
+            finally:
+                if self.protocol.state == "waiting_for_recording":
+                    self.protocol.cancel_recording_start(generation)
+                self._recording_owned_generation = None
+        self._sync_guided()
+        return self.protocol.attached
+
+    def _attach_guided(self, generation, identity, *, owned):
+        recorder = self._recorder()
+        source = getattr(getattr(recorder, "_session", None), "metadata", {})
+        metadata = {key: source.get(key) for key in ("source_mode", "acquisition_source", "test_signal", "start_mono_s")}
+        metadata.update(
+            guard_mode=self.guard.guard_mode, sensitivity="balanced", ptp_limit_uv=self.guard.ptp_limit_uv,
+            motion_g_limit=self.guard.motion_g_limit, gyro_dps_limit=self.guard.gyro_dps_limit,
+            app_version="1.1.0", plugin_version="1.1.0",
+        )
+        if self.protocol.on_recording_started(
+            generation, identity, owned=owned, metadata=metadata,
+            recorded_sample=self._current_recorded_samples(),
+        ):
+            self._guided_capture_id = identity
+            self._guided_attached_s = self._clock()
+            self._seen_queue_drops = self._queue_drops
+            self._terminal_saved_run = None
+
+    def _guided_scene_presented(self, generation: int, request_id: int, acknowledged_s: float):
+        if (self._replay_mode or not self.guided_mode or self._guided_presentation_interrupted()
+                or not self.canvas.isVisible() or self.window().isMinimized()):
+            return
+        pending = self.protocol.pending
+        if pending is None or not self.protocol.on_scene_presented(generation, request_id, acknowledged_s):
+            return
+        if pending.presentation in ("practice", "game"):
+            self._start_guided_world(pending.presentation)
+        elif pending.presentation == "ready":
+            self._guided_result_text = self._stage_result()
+        self._sync_guided()
+        if self.tape.recording and self.protocol.state not in ("complete", "aborted"):
+            self.tape.record_game_state(self._presentation_snapshot(self.protocol.presentation), force=True)
+
+    def _start_guided_world(self, mode: str):
+        now = self._clock()
+        args = dict(mono_s=now, recorded_sample_index=self._latest_rec_sample_idx)
+        if mode == "practice":
+            events = self.engine.start_practice(**args)
+        else:
+            events = self.engine.start_round(guided=True, **args)
+        self._record_guided_events(events, now)
+        self.protocol.set_round_score(self.engine.score)
+        self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _record_guided_events(self, events, now):
+        self.tape.record_events(events)
+        for event in events:
+            self.protocol.record_action(event, recorded_sample=self._latest_rec_sample_idx, now_s=now)
+
+    def guided_continue(self):
+        if self.protocol.state == "failed":
+            self.protocol.request_retry()
+        else:
+            self.protocol.request_continue()
+        self._sync_guided()
+
+    def guided_finish(self):
+        self.protocol.finish()
+        self._sync_guided()
+
+    def stop_guided_demo(self, reason="participant_stop", *, finish_recording=True, now_s=None):
+        if self.protocol.attached or self.protocol.state == "waiting_for_recording":
+            self.protocol.stop(reason, now_s=now_s)
+            self._sync_guided(finish_recording=finish_recording)
+
+    def _sync_guided(self, *, finish_recording=True):
+        p = self.protocol
+        if p.calibration is not None and self._prepared_calibration is not p.calibration:
+            self.engine.set_baseline(p.calibration.baseline_uv2, p.calibration.target_uv2)
+            self.tape.set_calibration(dict(asdict(p.calibration), channel_mode=p.config.channel_mode))
+            self._prepared_calibration = p.calibration
+        pending = p.pending
+        if pending is not None:
+            token = (pending.generation, pending.request_id)
+            if token != self._scene_request_sent:
+                self._scene_request_sent = token
+                if pending.presentation in ("practice", "game"):
+                    self.canvas.set_snapshot(self.engine.guided_preview(pending.presentation, self._clock()), dt_s=0)
+                else:
+                    snap = self.engine.snapshot(self._clock(), recorded_sample_index=self._latest_rec_sample_idx)
+                    # Avoid painting the preceding stage's instruction on the first result frame.
+                    snap["guided_message"] = self._scene_message(pending.presentation)
+                    self.canvas.set_snapshot(snap, dt_s=0)
+                self.canvas.set_presentation(pending.presentation, *token)
+        if p.state in ("complete", "aborted") and getattr(self, "_terminal_saved_run", None) != p.run_id:
+            self._terminal_saved_run = p.run_id
+            if self._guided_capture_id is not None and self.tape.recording:
+                self._last_protocol_snapshot = p.freeze_protocol_snapshot()
+                self.tape.record_protocol_snapshot(self._last_protocol_snapshot)
+                self._guided_result_text = self._stage_result(self._last_protocol_snapshot)
+                self._guided_save_status = "Capture continues." if not p.owned_recording else "Saving recording…"
+            self.canvas.set_presentation(p.state)
+            self._paint_terminal_guided_state(force_record=True)
+            if finish_recording and p.owned_recording and self._guided_capture_id == self._host_identity():
+                rec_ctrl = getattr(self._resolve_host_viewer(), "recording", None)
+                if rec_ctrl is not None:
+                    rec_ctrl.finish(reason="guided_complete" if p.state == "complete" else "guided_stop")
+        self._refresh_guided_controls()
+
+    def retry_guided_save(self):
+        owner = self._owner_plugin
+        if owner is not None and hasattr(owner, "retry_guided_save"):
+            owner.retry_guided_save()
+            self._refresh_guided_controls()
+
+    def _refresh_guided_controls(self):
+        p = self.protocol
+        guided = self.guided_mode and not self._replay_mode
+        self.free_play_controls.setVisible(not self.guided_mode and not self._replay_mode)
+        self.guided_controls.setVisible(guided)
+        self.alpha_hud.setVisible(not self.guided_mode)
+        self.status_note.setVisible(not guided)
+        self.mode_combo.setEnabled(not self._replay_mode and not p.attached and p.state != "waiting_for_recording")
+        if not guided:
+            return
+        can_start = not p.attached and p.state in ("idle", "aborted", "complete") and self._sealed_capture is None
+        self.guided_options.setVisible(can_start)
+        self.guided_start_button.setVisible(can_start)
+        self.guided_continue_button.setVisible(p.state in ("ready", "failed"))
+        self.guided_continue_button.setText("Retry calibration" if p.state == "failed" else "Continue")
+        feedback = p.presentation in ("practice", "game") and p.state in ("running", "paused")
+        self.guided_pause_button.setVisible(feedback)
+        self.guided_pause_button.setText("Resume" if p.state == "paused" else "Pause")
+        self.guided_finish_button.setVisible(feedback)
+        self.guided_finish_button.setText("Finish practice" if p.presentation == "practice" else "Finish session")
+        self.guided_round_button.setVisible(feedback and p.presentation == "game" and self.engine.state == "game_over")
+        self.guided_round_button.setEnabled(p.state == "running" and self.engine.state == "game_over" and p.can_restart_round)
+        self.guided_stop_button.setVisible(p.attached or p.state == "waiting_for_recording")
+        owner = self._owner_plugin
+        recovery = getattr(owner, "guided_recovery_target", None)
+        self.guided_retry_save_button.setVisible(bool(recovery) and not p.attached)
+        if recovery:
+            self.guided_retry_save_button.setEnabled(not owner.guided_retry_in_progress)
+            self.guided_retry_save_button.setToolTip(str(recovery))
+        message = self._guided_message()
+        if self._recovery_note and not p.attached:
+            message += "\n" + self._recovery_note
+        if message != self.guided_note.text():
+            self.guided_note.setText(message)
+
+    def _stage_result(self, snapshot=None):
+        p = self.protocol
+        if p.state == "ready" and p.step.stage.value == "calibration":
+            cal = p.calibration
+            return (f"Calibration passed · {cal.valid_slots}/{cal.expected_slots} clean, timely slots "
+                    f"({cal.coverage:.0%}). Baseline {cal.baseline_uv2:.2f} µV² · target {cal.target_uv2:.2f} µV².")
+        snapshot = snapshot or p.freeze_protocol_snapshot()
+        run = snapshot["protocol_metadata"]["runs"][p.run_id]
+        summary = summarize_run(snapshot["protocol_rows"], run)
+        if p.state == "ready" and p.step.stage.value == "preflight":
+            lines = ["Visual probes · ON − OFF median log power", "Clean coverage shown as OFF / ON."]
+            for pair in summary["preflight_pairs"]:
+                value = pair["median_log_power_on_minus_off"]
+                diff = f"{value:+.2f}" if value is not None else "unavailable"
+                coverage = " / ".join(f"{pair[k]:.0%}" if pair[k] is not None else "n/a"
+                                      for k in ("off_coverage", "on_coverage"))
+                lines.append(f"Pair {pair['cycle']}  {diff}   ({coverage})")
+            return "\n".join(lines)
+        phases = summary["phases"]
+        if p.state == "ready":
+            phases = [phase for phase in phases if phase["stage"] == "practice"]
+        coverage = []
+        for stage in dict.fromkeys(phase["stage"] for phase in phases):
+            selected = [phase for phase in phases if phase["stage"] == stage]
+            expected = sum(phase["eligible_slots"] for phase in selected)
+            valid = sum(phase["clean_slots"] for phase in selected)
+            level = f"{valid / expected:.0%}" if expected else "unavailable"
+            power = selected[-1]["median_power_uv2"]
+            alpha = (f", median {power:.2f} µV²" if len(selected) == 1 and power is not None else "")
+            coverage.append(f"{stage.capitalize()}: {level}{alpha}")
+        game = summary["game"]
+        lines = ["Clean EEG coverage", *coverage]
+        if p.state == "complete":
+            peak = game["peak_score"]
+            lines += [f"Gameplay: {game['round_count']} rounds · peak score {peak if peak is not None else 'unavailable'}"]
+        return "\n".join(lines)
+
+    def _scene_message(self, presentation):
+        if presentation == "complete":
+            return "Recording and session results are shown in the controls."
+        if presentation == "aborted":
+            return "The partial session is available in the recording controls."
+        if presentation == "ready":
+            return "Review the stage results, then select Continue."
+        if presentation == "retry":
+            return "Check headset contact and select Retry calibration."
+        return ""
+
+    def _presentation_snapshot(self, mode, now=None):
+        # This is the renderer's saved state. Measured phase timing comes only
+        # from the matching scene acknowledgement in the immutable ledger.
+        snap = self.engine.snapshot(self._clock() if now is None else now,
+                                    recorded_sample_index=self._latest_rec_sample_idx)
+        snap.update(guided_presentation=mode, guided_message=self._scene_message(mode),
+                    guided_run_id=self.protocol.run_id if mode not in ("free_play", "instructions") else None)
+        if mode in ("complete", "aborted"):
+            snap["guided_summary"] = self._guided_result_text
+        return snap
+
+    def _paint_terminal_guided_state(self, *, force_record=False):
+        snap = self._presentation_snapshot(self.protocol.state)
+        self.canvas.set_snapshot(snap, dt_s=0.)
+        if force_record and self.tape.recording:
+            self.tape.record_game_state(snap, force=True)
+
+    def _guided_message(self):
+        p = self.protocol
+        if p.state == "failed":
+            return "Calibration needs a retry. Keep eyes open and the headset still. " + str(p.failure_reason)
+        if p.state == "ready":
+            return self._guided_result_text or "Stage complete. Select Continue when ready."
+        if p.state == "complete":
+            return ("Session complete. " + self._guided_save_status + " " +
+                    self._guided_result_text)
+        if p.state == "aborted":
+            return f"Session stopped ({p.terminal_reason}). {self._guided_save_status}"
+        if p.state in ("idle", "waiting_for_recording"):
+            return "Keep your eyes open throughout. Start records raw EEG before calibration."
+        if p.state == "paused":
+            return "Paused. Recording continues."
+        if p.presentation in ("practice", "game"):
+            return ("Alpha changes jump boost. " + ("Use ←/→ or A/D to steer. " if p.presentation == "game" else "") +
+                    f"{max(0, math.ceil(p.remaining_s() or 0))} s remaining.")
+        if p.presentation in ("character_off", "character_on"):
+            return f"Pre-flight · pair {p.step.cycle} of 3. Keep looking at the fixation point."
+        return "Calibration · keep your eyes open, look at the character and stay still."
+
     # --- Recording Session Hooks (called by DoodleJumpPlugin) ---
 
     def on_recording_started(
         self, path: Path | str, start_mono_s: float, *, initial_sample_index: int = 0
     ) -> None:
-        init_idx = max(0, int(initial_sample_index))
+        if self.protocol.attached:
+            self.stop_guided_demo("recording_replaced", finish_recording=False)
+        self._sealed_capture = None
+        self._guided_capture_id = None
+        self._last_protocol_snapshot = None
+        recorder = self._recorder()
+        session = getattr(recorder, "_session", None)
+        self._recording_token = id(session) if session is not None else object()
+        source = getattr(session, "metadata", {})
+        self._recording_fingerprint = {key: source[key] for key in ("start_mono_s", "created_utc_iso")
+                                       if source.get(key) is not None}
+        if not self._recording_fingerprint:
+            self._recording_fingerprint = {"start_mono_s": start_mono_s}
+        next_sample = max(0, int(initial_sample_index))
+        attached_s = self._clock()
+        sample_anchor = next_sample - 1 if next_sample else None
         with self._dsp_lock:
             self._live_recorder_session = True
-            self._latest_rec_sample_idx = init_idx
+            self._latest_rec_sample_idx = sample_anchor
             self.tape.begin_recording(
                 start_mono_s=start_mono_s,
                 game_metadata={
                     "channel_mode": self.engine.channel_mode, "guard_mode": self.guard.guard_mode,
                     "sensitivity": self.engine.sensitivity, "baseline_uv2": self.engine.baseline_uv2,
                     "target_uv2": self.engine.target_uv2, "destination": str(path),
+                    "tape_attachment_mono_s": attached_s, "unobserved_prefix_samples": next_sample,
                 },
             )
             if self.engine.calibration is not None:
                 self.tape.set_calibration(self.engine.calibration)
             self.tape.record_event(
-                "GAME_RECORD_START", condition="GAME", mono_s=start_mono_s, sample_index=init_idx,
+                "GAME_RECORD_ATTACH" if next_sample else "GAME_RECORD_START",
+                condition="GAME", mono_s=attached_s, sample_index=sample_anchor,
                 detail=f"channel_mode={self.engine.channel_mode}",
+                extra={"next_recorded_sample": next_sample},
             )
-            snap = self.engine.snapshot(start_mono_s, recorded_sample_index=init_idx)
+            snap = self.engine.snapshot(attached_s, recorded_sample_index=sample_anchor)
             self.tape.record_game_state(snap, force=True)
+        if self._recording_owned_generation is not None and self.protocol.state == "waiting_for_recording":
+            self._attach_guided(self._recording_owned_generation, self._recording_token, owned=True)
         self.replay_button.setEnabled(False)
         self.log_debug_event("RECORD_START", f"path={path}")
+
+    def seal_guided_capture(self, reason="recording_ended"):
+        """GUI-thread lifecycle barrier, invoked before the host launches its save worker."""
+        if self._guided_capture_id is None or self._sealed_capture is not None:
+            return self._sealed_capture
+        self.stop_guided_demo(reason, finish_recording=False)
+        with self._dsp_lock:
+            now = self._clock()
+            mode = self.protocol.presentation if self.guided_mode else "free_play"
+            self.tape.record_game_state(self._presentation_snapshot(mode, now), force=True)
+            self.tape.record_event("GAME_RECORD_STOP", condition="GAME", mono_s=now,
+                                   sample_index=self._latest_rec_sample_idx, detail=str(reason))
+            self._sealed_capture = _SealedGuidedCapture(
+                self._raw_queue, self.tracker, self.guard, self._dsp_lock, self.tape,
+                self._last_protocol_snapshot, self._game_manifest(), self._recording_fingerprint,
+            )
+        return self._sealed_capture
+
+    def _game_manifest(self):
+        manifest = {
+            "channel_mode": self.engine.channel_mode, "guard_mode": self.guard.guard_mode,
+            "sensitivity": self.engine.sensitivity, "baseline_uv2": self.engine.baseline_uv2,
+            "target_uv2": self.engine.target_uv2, "best_score": self.engine.best_score,
+            "rounds_played": self.engine.round_index, "dropout_resets": self.tracker.bt_reset_count,
+        }
+        if self.engine.calibration is not None:
+            manifest["calibration"] = self.engine.calibration.to_dict()
+        return manifest
 
     def capture_immutable_save_payload(
         self, *, stop_event_phase: str = "GAME_RECORD_STOP"
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Drain queued frames and capture a pure-Python immutable save payload for `.gteg` enrichment."""
+        if self._sealed_capture is not None:
+            return self._sealed_capture.payload()
         with self._dsp_lock:
-            _, last_st = self.drain_raw_queue(update_engine=True)
+            _, last_st = self.drain_raw_queue(update_engine=False)
             if last_st is not None:
                 self._last_status = last_st
             self._live_recorder_session = False
@@ -655,14 +1189,7 @@ class DoodleJumpWorkspace(QWidget):
                 sample_index=rec_sample_idx, detail=f"best_score={self.engine.best_score}",
             )
             payload = self.tape.end_recording()
-            game_manifest: dict[str, Any] = {
-                "channel_mode": self.engine.channel_mode, "guard_mode": self.guard.guard_mode,
-                "sensitivity": self.engine.sensitivity, "baseline_uv2": self.engine.baseline_uv2,
-                "target_uv2": self.engine.target_uv2, "best_score": self.engine.best_score,
-                "rounds_played": self.engine.round_index, "dropout_resets": self.tracker.bt_reset_count,
-            }
-            if self.engine.calibration is not None:
-                game_manifest["calibration"] = self.engine.calibration.to_dict()
+            game_manifest = self._game_manifest()
         return payload, game_manifest
 
     def finalize_tape_on_save_worker(self, saved_path: Path) -> Path:
@@ -726,6 +1253,10 @@ class DoodleJumpWorkspace(QWidget):
             sess = read_gteg(p, verify_checksums=True)
             label_name = Path(path).name if path is not None else p.name
 
+        if self.protocol.attached or self.protocol.state == "waiting_for_recording":
+            self.stop_guided_demo("replay_entry")
+        self.protocol.reset()
+        self._scene_request_sent = None
         with self._dsp_lock:
             if self.calibrator.active:
                 self.calibrator.cancel()
@@ -743,6 +1274,7 @@ class DoodleJumpWorkspace(QWidget):
         self._unbind_host_replay()
         self._archive_timeline, self._replay_session, self._replay_states = timeline, sess, timeline.states
         self._replay_mode = True
+        self._refresh_guided_controls()
         self._clear_raw_queue()
         self._replay_playing = bool(show_replay_bar) and not self._deterministic_render_mode
         self._replay_index = 0
@@ -776,9 +1308,8 @@ class DoodleJumpWorkspace(QWidget):
         self.start_record_button.setEnabled(live_controls_ok)
         for w in (self.alpha_hud.mode_combo, self.guard_combo, self.sensitivity_combo, self.tilt_checkbox, self.set_neutral_button):
             w.setEnabled(False)
-        self.status_note.setText(
-            f"{REPLAY_BADGE_TEXT} · {label_name} (source={timeline.source_mode}, {len(timeline.states)} frames)"
-        )
+        self._replay_caption = f"{REPLAY_BADGE_TEXT} · {label_name} (source={timeline.source_mode}, {len(timeline.states)} frames)"
+        self.status_note.setText(self._replay_caption)
         if show_replay_bar and self._host_replay.bound:
             init_t = timeline.time_for_sample(host_pos) if host_pos is not None and host_pos > 0 else 0.0
             self._replay_time_s = init_t
@@ -866,6 +1397,24 @@ class DoodleJumpWorkspace(QWidget):
                     combo.setCurrentIndex(idx_c)
 
         snap = info["snapshot"]
+        scene = info.get("protocol_presentation")
+        mode = str(scene["presentation"]) if scene else "free_play"
+        if getattr(self, "_replay_presentation", None) != mode:
+            self.canvas.set_presentation(mode)
+            self._replay_presentation = mode
+        self.alpha_hud.setVisible(scene is None)
+        if mode in ("complete", "aborted"):
+            summary = snap.get("guided_summary")
+            run = info.get("protocol_run_id") or (scene or {}).get("protocol_run_id")
+            if summary:
+                self.status_note.setText(f"Replay · {mode}\n{summary}")
+            elif run and info.get("protocol_summary"):
+                result = info["protocol_summary"]
+                self.status_note.setText(f"Replay · {mode} · {result['game']['round_count']} game rounds")
+        elif scene is not None:
+            self.status_note.setText(f"Replay · {mode.replace('_', ' ')}")
+        elif getattr(self, "_replay_caption", None):
+            self.status_note.setText(self._replay_caption)
         self.canvas.set_snapshot(
             snap,
             calibrating_progress=info["calibrating_progress"],
@@ -936,6 +1485,9 @@ class DoodleJumpWorkspace(QWidget):
 
             self.canvas.reset_visual_effects()
             self.canvas.set_replay_mode(False, render_mode=False)
+            self._replay_presentation = None
+            self.canvas.set_presentation("instructions" if self.guided_mode else "free_play")
+            self._refresh_guided_controls()
             self.replay_bar.hide()
             if not self._standalone_replay_only:
                 for w in (
@@ -1020,12 +1572,75 @@ class DoodleJumpWorkspace(QWidget):
             )
         self.replay_pos_label.setText(f"{idx_clamped + 1} / {len(self._replay_states)}")
 
+    def _tick_guided(self, dt_s):
+        p = self.protocol
+        if self._guided_presentation_interrupted():
+            return
+        if p.state == "running" and (not self.canvas.isVisible() or self.window().isMinimized()):
+            self.stop_guided_demo("presentation_hidden")
+            return
+        identity = self._host_identity()
+        if p.attached and identity != self._guided_capture_id:
+            self.seal_guided_capture("recording_ended_or_replaced")
+            return
+        if self._queue_drops != self._seen_queue_drops:
+            if p.attached:
+                p.on_gap("listener_queue_overflow", self._clock())
+            self._seen_queue_drops = self._queue_drops
+        with self._dsp_lock:
+            batch, status = self._drain_features()
+        if status is not None:
+            self._last_status = status
+        now = self._clock()
+        if p.attached:
+            # The last sub-hop can trip the guard without generating an estimate.
+            # Live calibration/reward must also respect the guard at GUI consumption.
+            held_now = self.guard.in_hold or bool(self._last_status and not self._last_status.signal_ok)
+            for est, held in batch:
+                p.consume_estimate(est, self._clock(), guard_hold=held or held_now)
+            # An interval of dirty measurements may continue indefinitely. A
+            # transport stall means frames have stopped arriving altogether.
+            arrival = max(self._guided_attached_s, self._last_arrival_s or self._guided_attached_s)
+            if now - arrival > 2.0:
+                plugin = self._owner_plugin
+                if callable(getattr(plugin, "on_connection_failed", None)):
+                    plugin.on_connection_failed("EEG stream stalled (>2 s without frames)")
+                else:
+                    self.stop_guided_demo("transport_stall")
+                return
+            p.tick(now, recording_identity=identity, guard_hold=held_now)
+            self._sync_guided()
+        if self._sealed_capture is not None:
+            return
+        now = self._clock()
+        if p.state in ("complete", "aborted"):
+            self._paint_terminal_guided_state()
+            return
+        if p.physics_allowed:
+            events = self.engine.step(
+                dt_s, key_steer=self.canvas.key_steer if p.presentation == "game" else 0.0,
+                use_tilt=False, mono_s=now, recorded_sample_index=self._latest_rec_sample_idx)
+            self._record_guided_events(events, now)
+            p.set_round_score(self.engine.score)
+        if p.pending is not None and p.pending.presentation in ("practice", "game"):
+            # Keep the requested first frame intact until the canvas paints it.
+            return
+        snapshot = self._presentation_snapshot(p.presentation, now)
+        snapshot.update(guided_remaining_s=p.remaining_s(now),
+                        guided_hold=p.attached and not p.physics_allowed, guided_paused=p.state == "paused")
+        if self.tape.recording:
+            self.tape.record_game_state(snapshot)
+        self.canvas.set_snapshot(snapshot, dt_s=dt_s)
+
     # --- 60 Hz UI Tick ---
 
     def _on_tick(self) -> None:
         if self._deterministic_render_mode:
             return
-        now = time.monotonic()
+        owner = self._owner_plugin
+        if owner is not None and getattr(owner, "guided_retry_in_progress", False):
+            owner.poll_guided_retry()
+        now = self._clock()
         dt_s = max(0.0, min(0.05, now - self._last_tick_mono_s))
         self._last_tick_mono_s = now
 
@@ -1052,6 +1667,12 @@ class DoodleJumpWorkspace(QWidget):
             self._first_frame_notified = True
             if self._on_first_frame_cb is not None:
                 self._on_first_frame_cb()
+
+        if self._sealed_capture is not None:
+            return
+        if self.guided_mode:
+            self._tick_guided(dt_s)
+            return
 
         with self._dsp_lock:
             _new_estimates, last_status = self.drain_raw_queue(update_engine=True)
@@ -1123,13 +1744,15 @@ class DoodleJumpWorkspace(QWidget):
                 )
                 self.tape.record_events(sig_events)
 
-            step_events = self.engine.step(
+            step_events = [] if self._free_signal_blocked else self.engine.step(
                 dt_s, key_steer=self.canvas.key_steer, use_tilt=self.tilt_checkbox.isChecked(),
                 mono_s=now, recorded_sample_index=self._latest_rec_sample_idx,
             )
             self.tape.record_events(step_events)
             cal_active_empty = self.calibrator.active and self.calibrator.collected_count == 0
             snap = self.engine.snapshot(now, recorded_sample_index=self._latest_rec_sample_idx)
+            if self._free_signal_blocked and snap["state"] == "playing":
+                snap.update(state="artifact_pause", signal_ok=False, pause_reason="Waiting for a fresh clean EEG window")
             self.tape.record_game_state(snap)
             guard_mode_now = self.guard.guard_mode
 

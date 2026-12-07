@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "unicorn-eeg-viewer"
-version = "1.0.0"
+version = "1.1.0"
 description = "Cross-platform macOS & Windows 250 Hz EEG viewer, .gteg v1.0 recorder, and extensible neurofeedback/BCI plugin SDK for the g.tec Unicorn Hybrid Black."
 readme = "README.md"
 license = { file = "LICENSE" }

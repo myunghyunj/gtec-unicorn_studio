@@ -45,6 +45,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -52,6 +53,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSlider,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -629,10 +631,21 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
     ctrl_title.setFont(ui_font(12, QFont.Weight.DemiBold))
     ctrl.addWidget(ctrl_title)
 
+    ws.mode_combo = QComboBox()
+    ws.mode_combo.setAccessibleName("Doodle mode")
+    ws.mode_combo.addItem("Free Play", "free_play")
+    ws.mode_combo.addItem("Guided Demo", "guided")
+    ctrl.addWidget(ws.mode_combo)
+
+    ws.free_play_controls = QWidget()
+    free = QVBoxLayout(ws.free_play_controls)
+    free.setContentsMargins(0, 0, 0, 0)
+    free.setSpacing(6)
+    ctrl.addWidget(ws.free_play_controls)
     ws.calibrate_button = QPushButton("Calibrate (20 s)")
     ws.calibrate_button.setFont(ui_font(12))
     ws.calibrate_button.clicked.connect(ws.toggle_calibration)
-    ctrl.addWidget(ws.calibrate_button)
+    free.addWidget(ws.calibrate_button)
 
     row_start = QHBoxLayout()
     row_start.setSpacing(6)
@@ -646,7 +659,7 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
     ws.start_record_button.setFont(ui_font(12))
     ws.start_record_button.clicked.connect(ws.start_round_and_record)
     row_start.addWidget(ws.start_record_button, 1)
-    ctrl.addLayout(row_start)
+    free.addLayout(row_start)
 
     tilt_row = QHBoxLayout()
     tilt_row.setSpacing(6)
@@ -659,7 +672,7 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
     ws.set_neutral_button.setFont(ui_font(11))
     ws.set_neutral_button.clicked.connect(ws.set_tilt_neutral)
     tilt_row.addWidget(ws.set_neutral_button)
-    ctrl.addLayout(tilt_row)
+    free.addLayout(tilt_row)
 
     guard_row = QHBoxLayout()
     guard_row.setSpacing(6)
@@ -676,7 +689,7 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
         ws.guard_combo.setCurrentIndex(g_idx)
     ws.guard_combo.currentIndexChanged.connect(ws._on_guard_combo_changed)
     guard_row.addWidget(ws.guard_combo, 1)
-    ctrl.addLayout(guard_row)
+    free.addLayout(guard_row)
 
     sens_row = QHBoxLayout()
     sens_row.setSpacing(6)
@@ -693,7 +706,48 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
         ws.sensitivity_combo.setCurrentIndex(s_idx)
     ws.sensitivity_combo.currentIndexChanged.connect(ws._on_sensitivity_combo_changed)
     sens_row.addWidget(ws.sensitivity_combo, 1)
-    ctrl.addLayout(sens_row)
+    free.addLayout(sens_row)
+
+    ws.guided_controls = QWidget()
+    guide = QVBoxLayout(ws.guided_controls)
+    guide.setContentsMargins(0, 0, 0, 0)
+    guide.setSpacing(6)
+    ws.guided_options = QWidget()
+    settings = QFormLayout(ws.guided_options)
+    settings.setContentsMargins(0, 2, 0, 4)
+    ws.guided_channel_combo = QComboBox()
+    ws.guided_channel_combo.addItem("Oz", "oz")
+    ws.guided_channel_combo.addItem("PO7 / Oz / PO8 mean", "posterior_mean")
+    settings.addRow("Alpha channel", ws.guided_channel_combo)
+    for label, name, default in (("Practice limit", "guided_practice_s", 120),
+                                 ("Game limit", "guided_game_s", 600)):
+        duration = QSpinBox()
+        duration.setRange(3, 2_147_483_647)  # Whole seconds, longer than the 2 s feature window.
+        duration.setValue(default)
+        duration.setSuffix(" s")
+        settings.addRow(label, duration)
+        setattr(ws, name, duration)
+    guide.addWidget(ws.guided_options)
+
+    ws.guided_note = QLabel("Keep your eyes open throughout. Start recording to begin calibration.")
+    ws.guided_note.setFont(ui_font(12))
+    ws.guided_note.setWordWrap(True)
+    ws.guided_note.setTextFormat(Qt.TextFormat.PlainText)
+    guide.addWidget(ws.guided_note)
+    for name, label in (("guided_start_button", "Start recorded demo"),
+                        ("guided_retry_save_button", "Retry saving guided data"),
+                        ("guided_continue_button", "Continue"),
+                        ("guided_round_button", "Another round"),
+                        ("guided_pause_button", "Pause"),
+                        ("guided_finish_button", "Finish"),
+                        ("guided_stop_button", "Stop")):
+        button = QPushButton(label)
+        button.setFont(ui_font(12))
+        button.setVisible(name == "guided_start_button")
+        guide.addWidget(button)
+        setattr(ws, name, button)
+    ctrl.addWidget(ws.guided_controls)
+    ws.guided_controls.hide()
 
     window_row = QHBoxLayout()
     window_row.setSpacing(6)

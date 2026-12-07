@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import Future
 import importlib.util
 import logging
 import math
@@ -60,11 +61,8 @@ PLUGIN_MANIFEST: dict[str, Any] = {
     "segment_label": "Doodle",
     "shortcut": "Ctrl+3",
     "order": 10,
-    "version": "1.0.0",
-    "description": (
-        "Posterior 8–12 Hz alpha neurofeedback game with 20 s personal calibration "
-        "and synchronized .gteg archiving."
-    ),
+    "version": "1.1.0",
+    "description": "Posterior 8–12 Hz alpha-controlled Doodle with a recorded four-stage Guided Demo and Free Play.",
     "entrypoint": "create_plugin",
 }
 
@@ -112,7 +110,11 @@ class DoodleJumpPlugin:
         self._render_last_sample_idx: int = 0
 
         self._used_native_listener = self._used_native_enricher = self._used_native_register_plugin = False
-        self._recording_started_connected = self._settled_connected = False
+        self._recording_started_connected = self._recording_sealed_connected = self._settled_connected = False
+        self._guided_save = None
+        self._guided_save_run_id = None
+        self._guided_recoveries = {}
+        self._guided_retry = None
         self._active_tape_session_id: Optional[int] = None
         self._save_payload_lock = threading.Lock()
         self._pending_unmount_runner: Optional[Callable[[Optional[Path | str]], Optional[Path]]] = None
@@ -193,6 +195,12 @@ class DoodleJumpPlugin:
         ws.on_recording_started(path, t0, initial_sample_index=initial_sample_index)
 
     def _on_native_recording_started(self, path: Any = "", start_mono_s: Optional[float] = None, *_extra: Any) -> None:
+        recorder = getattr(self.buffer, "recorder", None)
+        if recorder is None or not recorder.recording:
+            return
+        current = getattr(recorder, "start_monotonic", None)
+        if current is not None and start_mono_s is not None and current != start_mono_s:
+            return
         self._notify_recording_started(path, start_mono_s)
 
     def mount(self, viewer: Any, buffer: Any) -> DoodleJumpWorkspace:
@@ -203,6 +211,7 @@ class DoodleJumpPlugin:
         self.viewer = viewer
         self.buffer = buffer
         self._auto_record_triggered = False
+        self._guided_save = self._guided_save_run_id = None
         self._active_tape_session_id = None
         self._custom_menu_actions = []
         self.workspace = DoodleJumpWorkspace(
@@ -270,6 +279,9 @@ class DoodleJumpPlugin:
 
         if recording_ctrl is not None and callable(getattr(recording_ctrl, "register_post_save_enricher", None)):
             recording_ctrl.register_post_save_enricher(self._on_post_save_enrich)
+            if hasattr(recording_ctrl, "recordingSealed"):
+                recording_ctrl.recordingSealed.connect(self._on_recording_sealed)
+                self._recording_sealed_connected = True
             self._used_native_enricher = True
             if hasattr(recording_ctrl, "recordingStarted"):
                 try:
@@ -282,6 +294,7 @@ class DoodleJumpPlugin:
             self._orig_stop = orig_stop
 
             def _wrapped_stop(path: Any = None, *, overwrite: bool = False) -> Optional[Path]:
+                self._on_recording_sealed("recording_ended")
                 saved_path = orig_stop(path=path, overwrite=overwrite)
                 return self._on_post_save_enrich(saved_path) if self._mounted else saved_path
 
@@ -596,6 +609,16 @@ class DoodleJumpPlugin:
             if ws.tape.recording:
                 ws.tape.end_recording()
 
+    def _on_recording_sealed(self, reason):
+        ws = self.workspace
+        if ws is None:
+            return
+        capture = ws.seal_guided_capture(reason if reason != "user_stop" else "host_recording_stopped")
+        if capture is not None:
+            with self._save_payload_lock:
+                self._guided_save = capture
+                self._guided_save_run_id = ws.protocol.run_id
+
     def _on_post_save_enrich(self, saved_path: Optional[Path | str]) -> Optional[Path]:
         self._active_tape_session_id = None
         claimed_ws = False
@@ -603,6 +626,7 @@ class DoodleJumpPlugin:
             unmount_runner = self._pending_unmount_runner
             self._pending_unmount_runner = None
             ws = self.workspace
+            guided_save = self._guided_save
             if unmount_runner is None and saved_path is not None and ws is not None and Path(saved_path).is_file():
                 self._enrich_claiming_tape = True
                 claimed_ws = True
@@ -625,14 +649,19 @@ class DoodleJumpPlugin:
                 raise
             self._last_enriched_gteg = enriched
             return enriched
-        if ws is None:
+        if ws is None and guided_save is None:
             return target
         try:
-            enriched = ws.finalize_tape_on_save_worker(target)
+            enriched = (guided_save.enrich(target) if guided_save is not None
+                        else ws.finalize_tape_on_save_worker(target))
         except Exception as exc:
-            self._reset_ws_tape(ws)
+            if guided_save is not None:
+                with self._save_payload_lock:
+                    self._guided_recoveries[self._guided_save_run_id] = (target, guided_save)
+            else:
+                self._reset_ws_tape(ws)
+                ws.log_debug_event("RECORD_ERROR", f"enrich_failed path={target} error={exc}")
             _logger.exception("Post-save Doodle enrichment failed for %s", target)
-            ws.log_debug_event("RECORD_ERROR", f"enrich_failed path={target} error={exc}")
             raise
         finally:
             if claimed_ws:
@@ -689,6 +718,63 @@ class DoodleJumpPlugin:
                 self.workspace.log_debug_event("AUTO_RECORD_ERROR", str(exc))
                 self.workspace.status_note.setText(f"Auto-record failed: {exc}")
 
+    @property
+    def guided_recovery_target(self):
+        with self._save_payload_lock:
+            if self._guided_recoveries:
+                return next(reversed(self._guided_recoveries.values()))[0]
+        return None
+
+    @property
+    def guided_retry_in_progress(self):
+        return self._guided_retry is not None
+
+    def retry_guided_save(self):
+        """Retry the frozen extension on its original archive, independent of live capture."""
+        if self._guided_retry is not None:
+            return
+        with self._save_payload_lock:
+            if not self._guided_recoveries:
+                return
+            run_id, (path, capture) = next(reversed(self._guided_recoveries.items()))
+        result = Future()
+        self._guided_retry = (run_id, path, result)
+
+        def save():
+            try:
+                result.set_result(capture.enrich(path))
+            except Exception as exc:
+                result.set_exception(exc)
+
+        threading.Thread(target=save, name="guided-enrichment-retry", daemon=False).start()
+
+    def poll_guided_retry(self):
+        """The existing GUI timer handles the completion; the worker has no widget reference."""
+        if self._guided_retry is None:
+            return
+        run_id, path, result = self._guided_retry
+        if not result.done():
+            return
+        ws = self.workspace
+        self._guided_retry = None
+        try:
+            enriched = result.result()
+        except Exception as exc:
+            message = f"Guided save retry failed for {path.name}: {exc}"
+        else:
+            with self._save_payload_lock:
+                self._guided_recoveries.pop(run_id, None)
+            message = f"Guided recording saved to {enriched.name}."
+            if ws is not None and ws.protocol.run_id == run_id:
+                self._last_enriched_gteg = enriched
+        if ws is not None:
+            if ws.protocol.run_id == run_id:
+                ws._guided_save_status = message
+                ws._recovery_note = ""
+            elif not ws.protocol.attached:
+                ws._recovery_note = message
+            ws._refresh_guided_controls()
+
     def _on_recording_settled(self, ok: bool) -> None:
         if self.workspace is not None:
             recorder = getattr(self.buffer, "recorder", None) if self.buffer is not None else None
@@ -698,6 +784,24 @@ class DoodleJumpPlugin:
                     self.workspace._latest_rec_sample_idx = None
                 if self.workspace.tape.recording:
                     self.workspace.tape.end_recording()
+            if self._guided_save is not None:
+                ws = self.workspace
+                ctrl = getattr(self.viewer, "recording", None)
+                if self._guided_save_run_id == ws.protocol.run_id:
+                    if not ok:
+                        ws._guided_save_status = "Save failed. Use the recording control to retry."
+                    elif self._last_enriched_gteg is None:
+                        ws._guided_save_status = ("Raw archive only. Guided enrichment failed."
+                                                  if getattr(ctrl, "last_enricher_warnings", ())
+                                                  else "No recording saved.")
+                    else:
+                        ws._guided_save_status = f"Guided recording saved to {self._last_enriched_gteg.name}."
+                if ok:
+                    ws._sealed_capture = self._guided_save = None
+                    ws._guided_capture_id = ws._recording_token = None
+                    ws._live_recorder_session = False
+                    ws._latest_rec_sample_idx = None
+                ws._refresh_guided_controls()
             self.workspace.replay_button.setEnabled(not self.workspace._is_host_recording_busy())
             self.workspace.log_debug_event(
                 "RECORD_SETTLED", f"ok={bool(ok)} path={self._last_enriched_gteg}"
@@ -715,8 +819,11 @@ class DoodleJumpPlugin:
             ws.log_debug_event("BT_ERROR", msg)
             if not in_replay:
                 ws._bt_error_active = True
+                if ws.protocol.attached:
+                    ws.stop_guided_demo("transport_disconnect", finish_recording=False)
                 with ws._dsp_lock:
-                    ws.drain_raw_queue(update_engine=False)
+                    if not ws.guided_mode:
+                        ws.drain_raw_queue(update_engine=False)
                     now_mono = time.monotonic()
                     drop_status = ArtifactStatus(
                         signal_ok=False, reason=f"Bluetooth disconnected: {msg}", category="dropout",
@@ -1097,6 +1204,8 @@ class DoodleJumpPlugin:
 
         rec_ctrl_unmount = getattr(self.viewer, "recording", None) if self.viewer is not None else None
         recorder_unmount = getattr(self.buffer, "recorder", None) if self.buffer is not None else None
+        if self.workspace is not None and self.workspace.protocol.attached:
+            self.workspace.stop_guided_demo("plugin_unmount")
         save_inflight = bool(rec_ctrl_unmount is not None and getattr(rec_ctrl_unmount, "worker", None) is not None)
         rec_pending = bool(
             recorder_unmount is not None
@@ -1113,6 +1222,7 @@ class DoodleJumpPlugin:
                     if not self._enrich_claiming_tape and (
                         self.workspace.tape.recording or self.workspace._live_recorder_session
                     ):
+                        self.workspace.seal_guided_capture("plugin_unmount")
                         captured = self.workspace.capture_immutable_save_payload(stop_event_phase="GAME_PLUGIN_UNMOUNT")
                         p_ref = weakref.ref(self)
                         cb = lambda out_p: setattr(p_ref(), "_last_enriched_gteg", out_p) if p_ref() is not None else None
@@ -1153,6 +1263,7 @@ class DoodleJumpPlugin:
             for flag_attr, obj, sig_name, slot in (
                 ("_pages_signal_connected", pages, "currentChanged", self._on_viewer_page_changed),
                 ("_recording_started_connected", rec_ctrl, "recordingStarted", self._on_native_recording_started),
+                ("_recording_sealed_connected", rec_ctrl, "recordingSealed", self._on_recording_sealed),
                 ("_settled_connected", rec_ctrl, "settled", self._on_recording_settled),
             ):
                 if getattr(self, flag_attr) and obj is not None and hasattr(obj, sig_name):

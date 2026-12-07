@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import random
 import sys
+import time
 from typing import Any, Optional
 
 if __package__:
@@ -65,9 +66,23 @@ def _no_cmd_mods(event: Any) -> bool:
     return (event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier) == Qt.KeyboardModifier.NoModifier
 
 
+# Screen names are stored in the optional guided replay track.
+_GUIDED_SCREENS = {
+    "instructions": ("Guided Demo", "Keep your eyes open and look at the character. Sit still during calibration."),
+    "calibration": ("Calibration", "Keep your eyes open and look at the character."),
+    "character_off": ("Pre-flight", "Keep your eyes open and look at the centre."),
+    "character_on": ("Pre-flight", "Keep your eyes open and look at the centre."),
+    "ready": ("Stage complete", "Select Continue when you are ready."),
+    "retry": ("Calibration incomplete", "Check the headset fit and contact, then select Retry."),
+    "complete": ("Session complete", "Review your session results."),
+    "aborted": ("Session stopped", "The partial session can be reviewed after saving."),
+}
+
+
 class DoodleJumpCanvas(QWidget):
     """60 fps QPainter Doodle Jump neurofeedback viewport with floating zero-blur HUD."""
 
+    scenePresented = Signal(int, int, float)
     startOrRestartRequested = Signal()
     pauseToggleRequested = Signal()
 
@@ -97,6 +112,8 @@ class DoodleJumpCanvas(QWidget):
             "pause_reason": "",
             "platforms": [[1, 158.0, 40.0, 104.0, "normal"]],
         }
+        self._presentation = "free_play"
+        self._pending_paint: tuple[int, int] | None = None
         self._replay_mode: bool = False
         self._render_mode: bool = False
         self._calibrating_progress: Optional[float] = None
@@ -159,6 +176,10 @@ class DoodleJumpCanvas(QWidget):
 
         self._hud_root.addLayout(self._hud_row1)
         self._hud_root.addWidget(self._hud_row2_widget)
+        self.guided_stage_label = QLabel()
+        self.guided_stage_label.setFont(ui_font(11))
+        self.guided_stage_label.hide()
+        self._hud_root.addWidget(self.guided_stage_label)
         self._hud_wrapped: bool = False
         self._hud_height: int = 54
 
@@ -171,10 +192,38 @@ class DoodleJumpCanvas(QWidget):
 
     @property
     def key_steer(self) -> float:
+        if self._replay_mode or self._presentation not in ("free_play", "game"):
+            return 0.0
         return (-1.0 if self._pressed_left else 0.0) + (1.0 if self._pressed_right else 0.0)
+
+    def set_presentation(
+        self, mode: str, generation: int | None = None, request_id: int | None = None,
+    ) -> None:
+        """Select a participant scene. Only a completed, live paint acknowledges a request."""
+        mode = "retry" if mode == "failed" else mode
+        if mode not in _GUIDED_SCREENS and mode not in ("free_play", "practice", "game"):
+            raise ValueError(f"unknown Doodle presentation {mode!r}")
+        if (generation is None) != (request_id is None):
+            raise ValueError("scene acknowledgement requires both generation and request ID")
+        changed = mode != self._presentation
+        if changed or request_id is not None:
+            self._pressed_left = self._pressed_right = False
+            self.reset_visual_effects()
+        self._presentation = mode
+        self._pending_paint = None if request_id is None else (generation, request_id)
+        static = mode in _GUIDED_SCREENS
+        self.top_hud.setVisible(not static)
+        self.guided_stage_label.setVisible(mode in ("practice", "game"))
+        self.score_label.setVisible(mode in ("free_play", "game"))
+        self.best_label.setVisible(mode in ("free_play", "game"))
+        if changed and mode in ("practice", "game"):
+            self.set_snapshot(self._snapshot, dt_s=0.)
+        else:
+            self.update()
 
     def set_replay_mode(self, enabled: bool, *, render_mode: bool = False) -> None:
         self._replay_mode = bool(enabled)
+        self.set_presentation("free_play")
         self._render_mode = bool(render_mode)
         self.replay_badge.setVisible(self._replay_mode)
         self._position_hud()
@@ -201,16 +250,30 @@ class DoodleJumpCanvas(QWidget):
         self._calibrating_detail = str(calibrating_detail or "")
         self._anim_phase = (self._anim_phase + dt_safe * 4.5) % (2.0 * math.pi)
 
+        if self._presentation in _GUIDED_SCREENS:
+            self.update()
+            return
+
         score = _safe_int(snapshot.get("score"), 0)
         best = _safe_int(snapshot.get("best_score"), 0)
         boost_u = max(0.0, min(1.0, _safe_float(snapshot.get("boost_u"), 0.0)))
         self.score_label.setText(f"{score:,} m")
         self.best_label.setText(f"BEST {best:,} m")
         self.boost_label.setText(f"ALPHA BOOST {boost_u * 100.0:3.0f}%")
+        if self._presentation in ("practice", "game"):
+            instruction = ("Practice · Stay still. Alpha changes jump boost."
+                           if self._presentation == "practice" else "Doodle Jump · Use ← / → or A / D to steer.")
+            remaining = snapshot.get("guided_remaining_s")
+            if remaining is not None:
+                seconds = math.ceil(max(0., _safe_float(remaining)))
+                instruction += f"   {seconds // 60}:{seconds % 60:02d}"
+            self.guided_stage_label.setText(instruction)
         self._position_hud()
 
         state = str(snapshot.get("state", "idle"))
-        if state == "playing" and boost_u > 0.15:
+        if self._presentation in ("practice", "game") and (snapshot.get("guided_hold") or state != "playing"):
+            self._particles.clear()
+        elif state == "playing" and boost_u > 0.15:
             spawn_count = 1 if boost_u < 0.6 else 2
             px = _safe_float(snapshot.get("player_x"), WORLD_WIDTH * 0.5)
             py = _safe_float(snapshot.get("player_y"), 40.0)
@@ -296,6 +359,8 @@ class DoodleJumpCanvas(QWidget):
             hud_h = row1_h + row2_h + 18
         else:
             hud_h = max(54, row1_h + 12)
+        if self._presentation in ("practice", "game"):
+            hud_h += self.guided_stage_label.sizeHint().height() + 4
         self._hud_height = hud_h
         self.top_hud.setGeometry(margin, margin, hud_w, hud_h)
         self._hud_root.activate()
@@ -326,6 +391,13 @@ class DoodleJumpCanvas(QWidget):
             super().keyPressEvent(event)
             return
         key = event.key()
+        if self._replay_mode or self._presentation not in ("game", "free_play"):
+            if key == Qt.Key.Key_P and self._presentation == "practice" and not self._replay_mode and not event.isAutoRepeat():
+                self.pauseToggleRequested.emit()
+            if key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_A, Qt.Key.Key_D,
+                       Qt.Key.Key_Space, Qt.Key.Key_P):
+                event.accept()
+                return
         if key in (Qt.Key.Key_Left, Qt.Key.Key_A):
             self._pressed_left = True
             event.accept()
@@ -335,7 +407,8 @@ class DoodleJumpCanvas(QWidget):
             event.accept()
             return
         if key == Qt.Key.Key_Space and not event.isAutoRepeat():
-            self.startOrRestartRequested.emit()
+            if self._presentation == "free_play" or self._snapshot.get("state") == "game_over":
+                self.startOrRestartRequested.emit()
             event.accept()
             return
         if key == Qt.Key.Key_P and not event.isAutoRepeat():
@@ -383,6 +456,10 @@ class DoodleJumpCanvas(QWidget):
         painter.fillRect(QRectF(0.0, 0.0, vw, vh), sky)
 
         snap = self._snapshot
+        if self._presentation in _GUIDED_SCREENS:
+            self._paint_guided_board(painter, vw, vh)
+            self._finish_paint(painter)
+            return
         raw_w = _safe_float(snap.get("world_width"), WORLD_WIDTH)
         raw_h = _safe_float(snap.get("world_height"), WORLD_HEIGHT)
         world_w = raw_w if raw_w > 1.0 else WORLD_WIDTH
@@ -426,8 +503,9 @@ class DoodleJumpCanvas(QWidget):
             if oy <= sy <= oy + play_h:
                 painter.setPen(grid_pen)
                 painter.drawLine(QPointF(ox, sy), QPointF(ox + play_w, sy))
-                painter.setPen(QColor(148, 163, 184, 110))
-                painter.drawText(QPointF(ox + 8.0, sy - 3.0), f"{alt} m")
+                if self._presentation != "practice":
+                    painter.setPen(QColor(148, 163, 184, 110))
+                    painter.drawText(QPointF(ox + 8.0, sy - 3.0), f"{alt} m")
 
         def to_screen(wx: float, wy: float) -> tuple[float, float]:
             return ox + wx * scale, oy + (world_h - (wy - cam_y)) * scale
@@ -521,6 +599,91 @@ class DoodleJumpCanvas(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(QPointF(cx, body_cy), aura_r * 0.72, aura_r * 0.72)
 
+        self._paint_character(painter, cx, feet_y, bw, bh, facing)
+
+        state = str(snap.get("state", "idle"))
+        if self._calibrating_progress is not None:
+            cal_sub = (
+                self._calibrating_detail
+                or "Sit still, fix gaze ahead, relax jaw & shoulders (first 2 s excluded)"
+            )
+            self._paint_center_banner(
+                painter,
+                play_rect,
+                title=f"CALIBRATING BASELINE  ·  {self._calibrating_remaining_s:4.1f} s",
+                subtitle=cal_sub,
+                accent=QColor("#0A84FF"),
+                progress=self._calibrating_progress,
+            )
+        elif snap.get("guided_paused") and self._presentation in ("practice", "game"):
+            self._paint_center_banner(
+                painter, play_rect, title="Paused", subtitle="Press P or select Resume to continue.",
+                accent=QColor("#F59E0B"),
+            )
+        elif snap.get("guided_hold") and self._presentation in ("practice", "game") and state not in ("paused", "game_over"):
+            self._paint_center_banner(
+                painter, play_rect, title="Waiting for clean EEG",
+                subtitle="Keep still. Jumping resumes after a fresh two-second signal window.",
+                accent=QColor("#F59E0B"),
+            )
+        elif state == "artifact_pause":
+            reason = str(snap.get("pause_reason") or "EEG artifact or dropout detected")
+            self._paint_center_banner(
+                painter,
+                play_rect,
+                title="SIGNAL HOLD — PHYSICS PAUSED",
+                subtitle=f"{reason} · Gameplay resumes automatically when signal stabilizes",
+                accent=QColor("#DC2626"),
+            )
+        elif state == "paused":
+            self._paint_center_banner(
+                painter,
+                play_rect,
+                title="PAUSED",
+                subtitle="Press P to resume  ·  Boost jump height by raising posterior 8–12 Hz alpha",
+                accent=QColor("#F59E0B"),
+            )
+        elif state == "game_over":
+            self._paint_center_banner(
+                painter,
+                play_rect,
+                title=f"ROUND COMPLETE  ·  {_safe_int(snap.get('score'), 0):,} m",
+                subtitle=("Select Another round or Finish." if self._presentation == "game"
+                          else "Press Space or click Start Round to climb again"),
+                accent=QColor("#10B981"),
+            )
+        elif state == "idle" and (not self._replay_mode or self._render_mode):
+            self._paint_center_banner(
+                painter,
+                play_rect,
+                title="DOODLE JUMP NEUROFEEDBACK",
+                subtitle="Calibrate (20 s) or press Space to start · ←/→ or A/D to steer",
+                accent=QColor("#00D4FF"),
+            )
+
+        painter.restore()
+
+        painter.setPen(QPen(QColor(255, 255, 255, 48), 1.2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(play_rect, 14.0, 14.0)
+
+        if self.hasFocus():
+            painter.setPen(QPen(QColor("#0a84ff"), 2.0))
+            painter.drawRoundedRect(play_rect.adjusted(-1.0, -1.0, 1.0, 1.0), 15.0, 15.0)
+
+        self._finish_paint(painter)
+
+    def _finish_paint(self, painter: QPainter) -> None:
+        painter.end()
+        request = self._pending_paint
+        if request is not None and not self._replay_mode and self.isVisible():
+            self._pending_paint = None
+            self.scenePresented.emit(*request, time.monotonic())
+
+    @staticmethod
+    def _paint_character(
+        painter: QPainter, cx: float, feet_y: float, bw: float, bh: float, facing: int,
+    ) -> None:
         foot_w = bw * 0.28
         foot_h = max(3.5, bh * 0.14)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -552,63 +715,37 @@ class DoodleJumpCanvas(QWidget):
             painter.setBrush(QColor("#0F172A"))
             painter.drawEllipse(QPointF(ex + facing * pupil_r * 0.4, eye_y), pupil_r, pupil_r)
 
-        state = str(snap.get("state", "idle"))
-        if self._calibrating_progress is not None:
-            cal_sub = (
-                self._calibrating_detail
-                or "Sit still, fix gaze ahead, relax jaw & shoulders (first 2 s excluded)"
-            )
-            self._paint_center_banner(
-                painter,
-                play_rect,
-                title=f"CALIBRATING BASELINE  ·  {self._calibrating_remaining_s:4.1f} s",
-                subtitle=cal_sub,
-                accent=QColor("#0A84FF"),
-                progress=self._calibrating_progress,
-            )
-        elif state == "artifact_pause":
-            reason = str(snap.get("pause_reason") or "EEG artifact or dropout detected")
-            self._paint_center_banner(
-                painter,
-                play_rect,
-                title="SIGNAL HOLD — PHYSICS PAUSED",
-                subtitle=f"{reason} · Gameplay resumes automatically when signal stabilizes",
-                accent=QColor("#DC2626"),
-            )
-        elif state == "paused":
-            self._paint_center_banner(
-                painter,
-                play_rect,
-                title="PAUSED",
-                subtitle="Press P to resume  ·  Boost jump height by raising posterior 8–12 Hz alpha",
-                accent=QColor("#F59E0B"),
-            )
-        elif state == "game_over":
-            self._paint_center_banner(
-                painter,
-                play_rect,
-                title=f"ROUND COMPLETE  ·  {_safe_int(snap.get('score'), 0):,} m",
-                subtitle="Press Space or click Start Round to climb again",
-                accent=QColor("#10B981"),
-            )
-        elif state == "idle" and (not self._replay_mode or self._render_mode):
-            self._paint_center_banner(
-                painter,
-                play_rect,
-                title="DOODLE JUMP NEUROFEEDBACK",
-                subtitle="Calibrate (20 s) or press Space to start · ←/→ or A/D to steer",
-                accent=QColor("#00D4FF"),
-            )
+    def _paint_guided_board(self, painter: QPainter, width: float, height: float) -> None:
+        """Static visual probe. No EEG, camera, player velocity, or animation input."""
+        mode = self._presentation
+        title, instruction = _GUIDED_SCREENS[mode]
+        measured = mode in ("calibration", "character_off", "character_on")
 
-        painter.restore()
-
-        painter.setPen(QPen(QColor(255, 255, 255, 48), 1.2))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(play_rect, 14.0, 14.0)
-
-        if self.hasFocus():
-            painter.setPen(QPen(QColor("#0a84ff"), 2.0))
-            painter.drawRoundedRect(play_rect.adjusted(-1.0, -1.0, 1.0, 1.0), 15.0, 15.0)
+        head = QRectF(16, 12, width - 32, 30)
+        painter.setFont(ui_font(18, QFont.Weight.DemiBold))
+        painter.setPen(QColor("#F1F5F9"))
+        painter.drawText(head, Qt.AlignmentFlag.AlignCenter, title)
+        painter.setPen(QColor("#CFD9E7"))
+        painter.setFont(ui_font(12))
+        painter.drawText(QRectF(18, 42, width - 36, 44),
+                         Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, instruction)
+        board = QRectF(12, 90, width - 24, max(12., height - 102))
+        painter.setPen(QPen(QColor("#415470"), 1))
+        painter.setBrush(QColor("#112036"))
+        painter.drawRoundedRect(board, 14, 14)
+        centre = board.center()
+        if measured or mode == "instructions":
+            painter.setPen(QPen(QColor("#CDD8E4"), 1.5))
+            painter.drawLine(centre + QPointF(-4, 0), centre + QPointF(4, 0))
+            painter.drawLine(centre + QPointF(0, -4), centre + QPointF(0, 4))
+            if mode != "character_off":
+                size = min(60., board.width() * .11, board.height() * .12)
+                self._paint_character(painter, centre.x(), centre.y() + size * .5, size, size, 0)
+        if self._replay_mode:
+            painter.setPen(QColor("#D6E6F4"))
+            painter.setFont(mono_font(11))
+            painter.drawText(board.adjusted(12, 8, -12, -8),
+                             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop, REPLAY_BADGE_TEXT)
 
     def _paint_center_banner(
         self,

@@ -60,6 +60,12 @@ _ASSET = re.compile(
 _DEFAULT_URLOPEN = urllib.request.urlopen
 
 BUNDLED_RELEASE_NOTES: dict[str, str] = {
+    "1.1.0": """
+- **Guided Demo**. Record an eyes-open baseline, three character OFF/ON pairs, fixed-platform practice and a timed Doodle game.
+- **Personal calibration**. Clean recorded windows establish baseline and target. A failed calibration can be retried. Fresh posterior alpha sets jump boost during practice and play.
+- **Recorded results**. Optional protocol data in .gteg archives describe stage timing, signal quality, applied jumps and within-session alpha coverage.
+- **Compatibility**. Existing Free Play and older .gteg recordings remain available. The demo measures alpha-controlled gameplay feasibility.
+""".strip(),
     "1.0.0": """
 - **250 Hz Live & Replay Workspace**: Native macOS and Windows 8-channel EEG montage, raw trace canvas, electrode FFT/STFT detail windows, and 6-axis head-motion inspector.
 - **Deterministic .gteg v1.0 Archives**: Lossless 250 Hz EEG, telemetry, and event recording with gap-safe CSV export, live disk-health status, and multi-take MP4 capture.

@@ -24,6 +24,8 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 
 ---
 
+For the four-stage recorded Doodle workflow, see the [Guided Demo operator guide](GUIDED_DEMO.md).
+
 ## 2. Interface & Plugin Gallery
 
 | Electrode STFT, Band Power & Analysis Settings (Dark) | Electrode STFT & Band Power (Light) |

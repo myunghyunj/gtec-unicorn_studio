@@ -10,7 +10,18 @@ permissions:
   contents: write
 
 jobs:
+  release-preflight:
+    name: Check release tag and canonical application version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python scripts/check_release_version.py
+
   build-macos-dmg:
+    needs: [release-preflight]
     name: Build & Verify macOS ARM64 .dmg
     runs-on: macos-15
     timeout-minutes: 25
@@ -47,6 +58,7 @@ jobs:
           test "$MINOS" = "14.0"
           ls -la dist/macos/*.dmg dist/macos/*.dmg.sha256
           (cd dist/macos && shasum -a 256 -c *.dmg.sha256)
+          ./scripts/smoke_macos_distribution.sh dist/macos/*.dmg
 
       - uses: actions/upload-artifact@v4
         with:
@@ -57,6 +69,7 @@ jobs:
           if-no-files-found: error
 
   build-windows-exe:
+    needs: [release-preflight]
     name: Build & Verify Windows x64 .exe & Installer
     runs-on: windows-2025
     timeout-minutes: 25
@@ -146,12 +159,15 @@ jobs:
             [System.Text.UTF8Encoding]::new($false)
           )
           try {
+            .venv/Scripts/python.exe -I -W error::ResourceWarning scripts/smoke_guided_payload.py "$extractedDir"
+            if ($LASTEXITCODE -ne 0) { throw "Extracted Windows Guided Demo smoke test failed" }
             $proc = Start-Process -FilePath (Join-Path $extractedDir "Unicorn-Viewer.exe") -ArgumentList "--help" -PassThru -Wait
             if ($proc.ExitCode -ne 0) { throw "Unicorn-Viewer.exe --help exited with $($proc.ExitCode)" }
           } finally {
             cmd /c rmdir (Join-Path $extractedDir ".venv") 2>$null | Out-Null
             Remove-Item -Recurse -Force $smokeRoot -ErrorAction SilentlyContinue
           }
+          ./scripts/smoke_windows_installer.ps1 -Installer $setupFiles[0].FullName
 
       - uses: actions/upload-artifact@v4
         with:
@@ -166,9 +182,13 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-macos-dmg, build-windows-exe]
+    needs: [release-preflight, build-macos-dmg, build-windows-exe]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -177,21 +197,22 @@ jobs:
       - name: Verify all required release artifacts and SHA-256 sidecars
         run: |
           set -euo pipefail
+          python scripts/check_release_version.py --assets release-assets
           cd release-assets
-          shopt -s nullglob
-          for pattern in "*.dmg" "*.dmg.sha256" "*-windows-x64.zip" "*-windows-x64.zip.sha256" "*-setup.exe" "*-setup.exe.sha256"; do
-            matches=( $pattern )
-            if [[ ${#matches[@]} -ne 1 ]]; then
-              echo "ERROR: Expected exactly 1 release asset matching '$pattern', found ${#matches[@]}" >&2
-              ls -la
-              exit 1
-            fi
-          done
           sha256sum -c *.sha256
+
+      - name: Read bundled candidate release notes
+        run: |
+          PYTHONPATH=src python - <<'PYTHON' > "${RUNNER_TEMP}/release-notes.md"
+          import os
+          from eeg_updates import BUNDLED_RELEASE_NOTES
+          print(BUNDLED_RELEASE_NOTES[os.environ["GITHUB_REF_NAME"].removeprefix("v")])
+          PYTHON
 
       - name: Publish verified macOS .dmg and Windows .exe release assets
         uses: softprops/action-gh-release@v2
         with:
+          body_path: ${{ runner.temp }}/release-notes.md
           generate_release_notes: true
           files: |
             release-assets/*.dmg

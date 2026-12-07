@@ -45,6 +45,12 @@ python -m venv .venv; .venv\Scripts\python -m pip install -r requirements.txt
 
 Drop `--simulate` to connect to a powered-on Unicorn Hybrid Black headset (see [User Guide](docs/USER_GUIDE.md) for Bluetooth pairing, packaging, and CLI options).
 
+## Doodle Guided Demo
+
+Open **Plugins → Doodle Jump Neurofeedback** and select **Guided Demo**. Record an eyes-open calibration, watch three character OFF/ON pairs, practice jumping in place, then steer through the full game. Both play stages use the same personal alpha baseline. The original game is available as **Free Play**.
+
+See the [operator guide](docs/GUIDED_DEMO.md) for controls, recording and interpretation.
+
 ## Documentation
 
 | Guide | Contents |

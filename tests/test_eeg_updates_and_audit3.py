@@ -142,6 +142,25 @@ class UpdatesColormapAndThirdAuditTests(unittest.TestCase):
         assert win_offer is not None
         self.assertEqual(win_offer["asset_name"], "unicorn-viewer-1.1.0-windows-x64-setup.exe")
 
+        for name in ("unicorn-viewer-1.0.0-windows-x64.zip", "unicorn-viewer-1.1.0-macos-arm64.dmg"):
+            release = {**sample_releases[0], "assets": [{"name": name, "state": "uploaded",
+                       "browser_download_url": f"https://github.com/{eeg_updates.REPOSITORY}/releases/download/v1.1.0/{name}"}]}
+            self.assertIsNone(eeg_updates.select_release_asset(
+                [release], platform_name="win32", machine="AMD64", current_version="1.0.0"
+            ))
+
+    def test_viewer_startup_performs_no_update_check(self) -> None:
+        with patch.object(eeg_updates.UpdateCheckSession, "check") as check:
+            win = QMainWindow()
+            viewer = ViewerWindow(win, view_eeg.parse_args(["--simulate"]), DisplaySink(6.0))
+            try:
+                self.app.processEvents()
+                check.assert_not_called()
+            finally:
+                viewer.timer.stop()
+                viewer.plugin_host.unmount_all()
+                win.close()
+
     def test_update_check_dialog_summary_expand_and_single_use_download_token(self) -> None:
         opened_urls: list[str] = []
         session = eeg_updates.UpdateCheckSession(browser_open=lambda url: opened_urls.append(url) or True)
