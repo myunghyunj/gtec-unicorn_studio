@@ -25,27 +25,31 @@ chmod -R a-w "$installed"
 codesign --verify --deep --strict "$app"
 support="$test_home/Library/Application Support/Unicorn Viewer"
 
-# open -W can return success even when the app exits early. Require evidence from the app.
+# Launch Services may return while the app is still running its first-time setup.
+# Wait for the viewer itself to report the first simulated frames on a visible Cocoa window.
 finder_launch() {
-  local timeout="$1" name="$2" expected="$3"
-  shift 3
-  local out="$scratch/$name.log" err="$scratch/$name.err"
+  local name="$1" timeout="$2" deadline=$((SECONDS + $2))
+  local out="$scratch/$name.log" err="$scratch/$name.err" result="$scratch/$name.result"
   touch "$out" "$err"
-  if ! python3 -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[2:], timeout=int(sys.argv[1])).returncode)' \
-      "$timeout" /usr/bin/open -n -g -W -a "$app" --env "HOME=$test_home" --env "PATH=$PATH" \
-      --env QT_QPA_PLATFORM=cocoa --stdout "$out" --stderr "$err" --args "$@" ||
-      ! grep -Fq -- "$expected" "$out"; then
-    cat "$out" "$err" >&2
-    if [[ -f "$support/setup.log" ]]; then cat "$support/setup.log" >&2; fi
-    return 1
+  if /usr/bin/open -n -g -a "$app" --env "HOME=$test_home" --env "PATH=$PATH" \
+      --env "UNICORN_SMOKE_RESULT=$result" --env QT_QPA_PLATFORM=cocoa \
+      --stdout "$out" --stderr "$err" --args --simulate \
+      --plugin "$repo_dir/tests/macos_launch_probe.py" --open-plugin doodle_jump; then
+    while [[ ! -f "$result" && $SECONDS -lt $deadline ]]; do sleep 1; done
+    if [[ -f "$result" ]] && grep -Fxq 'Visible viewer received EEG frames (cocoa).' "$result"; then
+      echo "$name launch: $(cat "$result")"
+      return 0
+    fi
   fi
-  cat "$out"
+  echo "Failed $name Finder launch (timeout ${timeout}s). App output and setup log follow." >&2
+  cat "$out" "$err" >&2
+  if [[ -f "$result" ]]; then cat "$result" >&2; fi
+  if [[ -f "$support/setup.log" ]]; then cat "$support/setup.log" >&2; fi
+  return 1
 }
 
-# Bootstrap on first open after eject, then exercise the real Cocoa window and stream.
-finder_launch 600 first '--simulate' --help
-finder_launch 120 gui 'Installed viewer displayed the window and received EEG frames (cocoa).' \
-  --simulate --plugin "$repo_dir/tests/macos_launch_probe.py" --open-plugin doodle_jump
+finder_launch first 600
+finder_launch repeat 120
 
 payload="$app/Contents/Resources/runtime"
 requirements_sha="$(shasum -a 256 "$payload/requirements.txt" | cut -d ' ' -f 1)"
