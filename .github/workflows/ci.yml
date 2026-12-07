@@ -173,6 +173,7 @@ jobs:
             $expected = ((Get-Content -Raw $sidecar).Trim() -split '\s+')[0].ToLowerInvariant()
             $actual = (Get-FileHash -Algorithm SHA256 -Path $artifact.FullName).Hash.ToLowerInvariant()
             if ($expected -ne $actual) { throw "SHA-256 mismatch for $($artifact.Name)" }
+            Write-Output "$actual  $($artifact.Name)"
           }
 
           # Smoke-test Unicorn-Viewer.exe directly from the extracted release .zip layout

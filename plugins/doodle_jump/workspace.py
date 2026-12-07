@@ -1095,7 +1095,7 @@ class DoodleJumpWorkspace(QWidget):
     # --- Recording Session Hooks (called by DoodleJumpPlugin) ---
 
     def on_recording_started(
-        self, path: Path | str, start_mono_s: float, *, initial_sample_index: int = 0
+        self, path: Path | str, start_mono_s: float, *, initial_sample_index: int = 0, late_mount: bool = False
     ) -> None:
         if self.protocol.attached:
             self.stop_guided_demo("recording_replaced", finish_recording=False)
@@ -1128,7 +1128,7 @@ class DoodleJumpWorkspace(QWidget):
             if self.engine.calibration is not None:
                 self.tape.set_calibration(self.engine.calibration)
             self.tape.record_event(
-                "GAME_RECORD_ATTACH" if next_sample else "GAME_RECORD_START",
+                "GAME_RECORD_ATTACH" if late_mount or next_sample else "GAME_RECORD_START",
                 condition="GAME", mono_s=attached_s, sample_index=sample_anchor,
                 detail=f"channel_mode={self.engine.channel_mode}",
                 extra={"next_recorded_sample": next_sample},

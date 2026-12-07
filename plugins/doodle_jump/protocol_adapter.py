@@ -222,6 +222,9 @@ class GuidedProtocolAdapter:
         self.attached = True
         self._metadata = dict(config=asdict(self.config), source=deepcopy(metadata),
                               attachment_s=now, attachment_recorded_sample=recorded_sample,
+                              run_start_mono_s=now, capture_complete=True,
+                              coverage_start_mono_s=now, coverage_start_recorded_sample=recorded_sample,
+                              unavailable_intervals=[],
                               owned_recording=self.owned_recording, sensitivity="balanced",
                               app_version="1.1.0", plugin_version="1.1.0")
         self._emit("run", event="start", **self._metadata)

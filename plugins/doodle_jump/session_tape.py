@@ -356,6 +356,44 @@ def _previously_saved(fingerprint: str, remaining: Counter) -> bool:
     return False
 
 
+def _overlay_coverage(events, session):
+    """Describe when Doodle observed the raw recording, including detach/remount gaps."""
+    mounts = {"GAME_RECORD_START", "GAME_RECORD_ATTACH"}
+    edges = sorted((e for e in events if isinstance(e.get("mono_s"), (float, int))
+                    and (e.get("phase") in mounts and isinstance(e.get("next_recorded_sample"), int)
+                         or e.get("phase") == "GAME_PLUGIN_UNMOUNT"
+                         or (e.get("phase") == "GAME_RECORD_STOP" and e.get("detail") == "plugin_unmount"))),
+                   key=lambda e: e["mono_s"])
+    first = next((e for e in edges if e["phase"] in mounts), None)
+    if first is None:
+        return {}
+    unavailable = []
+    if first["phase"] == "GAME_RECORD_ATTACH" or first["next_recorded_sample"] > 0:
+        unavailable.append({"reason": "before_plugin_attachment", "start_mono_s": session.manifest.get("start_mono_s"),
+                            "end_mono_s": first["mono_s"], "recorded_start_sample": 0,
+                            "recorded_end_sample_exclusive": first["next_recorded_sample"]})
+    detached = None
+    for event in edges:
+        if event["phase"] not in mounts:
+            detached = event
+            continue
+        if detached is not None:
+            unavailable.append({"reason": "plugin_unmounted", "start_mono_s": detached["mono_s"],
+                                "end_mono_s": event["mono_s"], "recorded_start_sample": (
+                                    detached["sample_index"] + 1 if detached.get("sample_index") is not None else None),
+                                "recorded_end_sample_exclusive": event["next_recorded_sample"]})
+            detached = None
+    if detached is not None:
+        next_sample = detached["sample_index"] + 1 if detached.get("sample_index") is not None else 0
+        if next_sample < session.sample_count:
+            # The last frame receipt is not a software presentation-end timestamp.
+            unavailable.append({"reason": "after_plugin_unmount", "start_mono_s": detached["mono_s"],
+                                "end_mono_s": None, "recorded_start_sample": next_sample,
+                                "recorded_end_sample_exclusive": session.sample_count})
+    return {"capture_complete": not unavailable, "coverage_start_mono_s": first["mono_s"],
+            "coverage_start_recorded_sample": first["next_recorded_sample"], "unavailable_intervals": unavailable}
+
+
 def _enrich_gteg_with_game_session_locked(
     target: Path,
     tape_payload: Mapping[str, Any],
@@ -553,6 +591,7 @@ def _enrich_gteg_with_game_session_locked(
         cal_obj.setdefault("used_all_valid_fallback", False)
         merged_game_meta.setdefault("used_all_valid_fallback", bool(cal_obj["used_all_valid_fallback"]))
 
+    merged_game_meta.update(_overlay_coverage(merged_events, session))
     extra_members = dict(session.extra_members or {})
     if tape_payload.get("protocol_rows"):
         blob, protocol_meta = merge_protocol(

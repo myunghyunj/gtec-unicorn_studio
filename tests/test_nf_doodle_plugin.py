@@ -2134,7 +2134,10 @@ with tempfile.TemporaryDirectory() as td:
         _finish_and_wait(viewer)
         sess_late = gteg_format.read_gteg(late_gteg, verify_checksums=True)
         assert len(sess_late.raw_eeg) == 850
-        assert "game" in sess_late.manifest
+        overlay = sess_late.manifest["game"]
+        assert overlay["capture_complete"] is False
+        assert overlay["coverage_start_recorded_sample"] == 250
+        assert overlay["unavailable_intervals"][0]["recorded_end_sample_exclusive"] == 250
         assert len(sess_late.events) >= 2
         assert len(sess_late.game_state or []) >= 2
         assert sess_late.alpha_10hz is not None and len(sess_late.alpha_10hz) > 0

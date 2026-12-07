@@ -168,7 +168,7 @@ class DoodleJumpPlugin:
 
     def _notify_recording_started(
         self, path: Any, start_mono_s: Optional[float] = None, *, session_obj: Any = None,
-        initial_sample_index: int = 0,
+        initial_sample_index: int = 0, late_mount: bool = False,
     ) -> None:
         ws = self.workspace
         if ws is None:
@@ -192,7 +192,7 @@ class DoodleJumpPlugin:
             self._active_tape_session_id = None
         self._last_enriched_gteg = None
         t0 = float(start_mono_s) if start_mono_s is not None else time.monotonic()
-        ws.on_recording_started(path, t0, initial_sample_index=initial_sample_index)
+        ws.on_recording_started(path, t0, initial_sample_index=initial_sample_index, late_mount=late_mount)
 
     def _on_native_recording_started(self, path: Any = "", start_mono_s: Optional[float] = None, *_extra: Any) -> None:
         recorder = getattr(self.buffer, "recorder", None)
@@ -356,7 +356,7 @@ class DoodleJumpPlugin:
             t0_now = getattr(recorder, "start_monotonic", None)
             cur_samples = int(getattr(recorder, "sample_count", 0) or 0)
             self._notify_recording_started(
-                rec_path, t0_now, session_obj=sess_now, initial_sample_index=cur_samples
+                rec_path, t0_now, session_obj=sess_now, initial_sample_index=cur_samples, late_mount=True
             )
         return self.workspace
 

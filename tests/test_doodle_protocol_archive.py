@@ -289,6 +289,57 @@ class GuidedArchiveTests(unittest.TestCase):
         self.assertEqual(end["protocol_run_id"], "demo")
         self.assertIsNotNone(end["protocol_summary"])
 
+    def test_overlay_and_borrowed_run_coverage_have_separate_origins(self):
+        payload = snapshot(start=12.)
+        payload["events"] = [{"phase": "GAME_RECORD_ATTACH", "mono_s": 11.0, "next_recorded_sample": 250}]
+        run = payload["protocol_metadata"]["runs"]["demo"]
+        run.update(status="aborted", run_start_mono_s=12., attachment_s=12., attachment_recorded_sample=500,
+                   capture_complete=True, unavailable_intervals=[])
+        enrich_gteg_with_game_session(self.path, payload)
+        session = read_gteg(self.path)
+        overlay = session.manifest["game"]
+        self.assertFalse(overlay["capture_complete"])
+        self.assertEqual((overlay["coverage_start_mono_s"], overlay["coverage_start_recorded_sample"]), (11., 250))
+        gap, = overlay["unavailable_intervals"]
+        self.assertEqual((gap["recorded_start_sample"], gap["recorded_end_sample_exclusive"]), (0, 250))
+        self.assertEqual((gap["start_mono_s"], gap["end_mono_s"]), (10., 11.))
+        result = read_protocol(session).summaries["demo"]
+        self.assertEqual(result["run_status"], "aborted")
+        self.assertTrue(result["capture_complete"])
+        self.assertEqual(result["unavailable_intervals"], [])
+        self.assertEqual((result["coverage_start_mono_s"], result["coverage_start_recorded_sample"]), (12., 500))
+
+    def test_partial_import_uses_real_start_and_preserves_missing_intervals_across_retry(self):
+        payload = snapshot()
+        run = payload["protocol_metadata"]["runs"]["demo"]
+        run.update(run_start_mono_s=8., status="complete", unavailable_intervals=[
+            {"reason": "external_gap", "start_mono_s": 11., "end_mono_s": 11.5}
+        ])
+        enrich_gteg_with_game_session(self.path, payload)
+        session = read_gteg(self.path)
+        result = read_protocol(session).summaries["demo"]
+        self.assertFalse(result["capture_complete"])
+        self.assertEqual(result["run_status"], "complete")
+        self.assertEqual((result["coverage_start_mono_s"], result["coverage_start_recorded_sample"]), (10., 0))
+        self.assertIn({"reason": "missing_run_prefix", "start_mono_s": 8., "end_mono_s": 10.},
+                      result["unavailable_intervals"])
+        run.update(capture_complete=True, unavailable_intervals=[])
+        enrich_gteg_with_game_session(self.path, payload)
+        stored = read_gteg(self.path).manifest["game"]["protocol"]["runs"]["demo"]
+        self.assertFalse(stored["capture_complete"])
+        self.assertEqual(stored["unavailable_intervals"], result["unavailable_intervals"])
+        # Read an older partial import directly. A nonzero recorder offset alone proves no cut.
+        run = session.manifest["game"]["protocol"]["runs"]["demo"]
+        for key in ("coverage_start_mono_s", "coverage_start_recorded_sample", "capture_complete", "unavailable_intervals"):
+            run.pop(key)
+        read_only = read_protocol(session).summaries["demo"]
+        self.assertFalse(read_only["capture_complete"])
+        del run["run_start_mono_s"]
+        run["attachment_s"], run["attachment_recorded_sample"] = 10., 200
+        unknown = read_protocol(session).summaries["demo"]
+        self.assertIsNone(unknown["capture_complete"])
+        self.assertIsNone(unknown["unavailable_intervals"])
+
     def test_legacy_and_guided_readonly_replay_uses_acknowledgements(self):
         legacy = ArchiveReplayTimeline(read_gteg(self.path))
         self.assertEqual(legacy.protocol_status, "absent")

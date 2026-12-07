@@ -1,12 +1,12 @@
 # Doodle Guided Demo
 
-Select **Guided Demo** in Doodle. Choose the posterior channel and practice/game durations before starting. The default uses Oz and lasts 13 min 20 s, plus instructions, result screens, pauses and up to 0.50 s to finalize calibration. Start with the viewer in simulation to rehearse:
+Select **Guided Demo** in Doodle. Choose the posterior channel and practice/game durations before starting. The default uses Oz and lasts 13 min 20 s, plus instructions, result screens, pauses and up to 0.50 s to finalize calibration. Start with the viewer in simulation to rehearse.
 
 ```sh
 python view_eeg.py --simulate --open-plugin doodle_jump
 ```
 
-For a headset session, connect through the viewer's usual acquisition screen. Confirm that new samples are arriving. Start the demo and choose a new `.gteg` file, or explicitly attach to the active recording. Keep the Doodle canvas visible so it can present each condition.
+For a headset session, connect through the viewer's usual acquisition screen. Confirm that new samples are arriving. Start the demo and choose a new `.gteg` file, or explicitly attach to the active recording. Keep the Doodle canvas visible. Switching away or minimizing during a measured stage ends the run as partial. In Practice or Game, pause before switching away and resume when the canvas is visible again.
 
 | Stage | What the participant does | When to continue |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ For a headset session, connect through the viewer's usual acquisition screen. Co
 
 ![Six actual simulator screens showing calibration, character OFF and ON, fixed-platform practice, full game and results](previews/doodle-guided-demo.png)
 
-**Recording and interruptions.** The host records throughout instructions, holds and pauses. Manual pause in Practice or Game freezes the stage clock. A transient signal hold freezes reward and movement while the clock continues. Resuming control requires a fresh clean window. Stop or disconnect ends the run as partial. A recording explicitly attached to the demo remains under the operator's control. Wait for the viewer's save status before closing. A raw-only save preserves EEG, but may lack the guided results.
+**Recording and interruptions.** The host records throughout instructions, holds and pauses. Manual pause in Practice or Game freezes the stage clock. A transient signal hold freezes reward and movement while the clock continues. Resuming control requires a fresh clean window. Stop or disconnect ends the run as partial. A recording explicitly attached to the demo remains under the operator's control. Wait for the viewer's save status before closing. If the viewer reports a raw-only save, the EEG file is available. Select **Retry saving guided data** to attach the retained results to that same recording.
 
 ## How alpha affects the game
 
@@ -48,5 +48,7 @@ The automated run used a 10 Hz sine wave with amplitudes of 10 µV for OFF and 1
 ### Archive layout
 
 The `.gteg` container remains version 1.0. Its raw streams, timestamps, exact counters and legacy alpha table retain their formats. Optional `doodle_protocol_v1.jsonl` records identify the run and row sequence. Run and phase records identify settings, presentation, timing and completion. Feature and quality records distinguish clean data from eligibility for live feedback. Jump records link actual impulses to their controlling features where available. `manifest.game.protocol` identifies the extension and runs.
+
+The run summary records whether raw capture covered the run and where coverage began. A run stopped early can still have complete raw data up to Stop. If a file begins partway through a known protocol, the omitted prefix is reported separately. Missing coverage information in an older file remains unknown.
 
 Source sample indices and recording-local sample indices are zero-based and inclusive at both ends. A 500-sample window therefore spans 499 intersample intervals. Phase intervals include onset and exclude the endpoint. Descriptive estimates use clean windows wholly inside the measured phase. Live control also requires delivery within the configured freshness limit (0.50 s by default), the current feedback stage and a clear guard.

@@ -281,6 +281,9 @@ def summarize_run(rows: Iterable[dict], metadata: Mapping) -> dict:
         and not source.get("is_replay") and not source.get("derived_from_replay")
     )
     return {
+        "run_status": metadata.get("status"),
+        **{key: metadata.get(key) for key in ("capture_complete", "coverage_start_mono_s",
+                                               "coverage_start_recorded_sample", "unavailable_intervals")},
         "phases": summaries, "preflight_pairs": pairs,
         "game": {"round_count": rounds_started, "peak_score": max(scores, default=None)},
         "source": source, "eligible_source_for_human_analysis": human_source,
@@ -328,6 +331,48 @@ def _archive_source(session: GtegSession, run: Mapping) -> dict:
     return source
 
 
+def _update_archived_run(session, run, rows):
+    """Separate a cut recording from a run that ended early with its raw data intact."""
+    run["source"] = _archive_source(session, run)
+    start_row = next((r for r in rows if r["record_type"] == "run" and r.get("event") == "start"), {})
+    for key in ("run_start_mono_s", "attachment_s", "attachment_recorded_sample", "capture_complete",
+                "coverage_start_mono_s", "coverage_start_recorded_sample", "unavailable_intervals"):
+        if key in start_row and run.get(key) is None:
+            run[key] = deepcopy(start_row[key])
+    attachment = run.get("attachment_s")
+    recorded_start = run.get("coverage_start_recorded_sample")
+    start = run.get("coverage_start_mono_s")
+    if not _finite(start) and _finite(attachment):
+        start = attachment
+    if recorded_start is None and start == attachment:
+        recorded_start = run.get("attachment_recorded_sample")
+
+    # Imports may keep an earlier run/scene onset even when the capture begins later.
+    onsets = [r["acknowledged_onset_s"] for r in rows if r.get("event") == "scene_presented"
+              and r.get("stage") and _finite(r.get("acknowledged_onset_s"))]
+    if _finite(run.get("run_start_mono_s")):
+        onsets.append(run["run_start_mono_s"])
+    run_start = min(onsets, default=None)
+    raw_start = session.manifest.get("start_mono_s")
+    if _finite(raw_start) and run_start is not None and raw_start > run_start and (
+        not _finite(start) or raw_start > start
+    ):
+        start, recorded_start = raw_start, 0
+
+    complete = run.get("capture_complete")
+    missing = deepcopy(run.get("unavailable_intervals"))
+    if run_start is not None and _finite(start) and run_start < start:
+        missing = list(missing or ())
+        if not any(isinstance(gap, Mapping) and gap.get("start_mono_s") == run_start
+                   and gap.get("end_mono_s") == start for gap in missing):
+            missing.append({"reason": "missing_run_prefix", "start_mono_s": run_start, "end_mono_s": start})
+    if missing:
+        complete = False
+    run.update(capture_complete=complete, coverage_start_mono_s=start, coverage_start_recorded_sample=recorded_start,
+               unavailable_intervals=missing)
+    run["summary"] = summarize_run(rows, run)
+
+
 def read_protocol(session: GtegSession) -> ProtocolArchive:
     """Read an optional extension; legacy and unsupported archives remain replayable."""
     meta = (session.manifest.get("game") or {}).get("protocol")
@@ -348,9 +393,8 @@ def read_protocol(session: GtegSession) -> ProtocolArchive:
         summaries = {}
         for run_id, group in _group_runs(rows).items():
             run = runs.setdefault(run_id, {})
-            run["source"] = _archive_source(session, run)
-            summaries[run_id] = summarize_run(group, run)
-            run["summary"] = summaries[run_id]
+            _update_archived_run(session, run, group)
+            summaries[run_id] = run["summary"]
         return ProtocolArchive("available", meta, rows, summaries)
     except UnsupportedProtocol as exc:
         return ProtocolArchive("unsupported", message=str(exc))
@@ -373,8 +417,19 @@ def merge_protocol(session: GtegSession, rows: Iterable[Mapping], metadata: Mapp
     runs = result.setdefault("runs", {})
     for run_id, group in groups.items():
         info = runs.setdefault(run_id, {})
-        info["source"] = _archive_source(session, info)
-        info["summary"] = summarize_run(group, info)
+        previous = current.metadata.get("runs", {}).get(run_id, {})
+        if previous.get("capture_complete") is False:
+            # New ledger rows cannot supply raw data that were absent from this capture.
+            info["capture_complete"] = False
+            gaps = list(previous.get("unavailable_intervals") or ())
+            for gap in info.get("unavailable_intervals") or ():
+                if gap not in gaps:
+                    gaps.append(gap)
+            info["unavailable_intervals"] = gaps or None
+            for key in ("coverage_start_mono_s", "coverage_start_recorded_sample"):
+                if previous.get(key) is not None:
+                    info[key] = previous[key]
+        _update_archived_run(session, info, group)
     result.update(schema_version=1, member=PROTOCOL_MEMBER, run_ids=list(groups), coverage_policy=COVERAGE_POLICY)
     return encode_rows(merged.values()), result
 
