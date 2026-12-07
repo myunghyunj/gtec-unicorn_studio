@@ -242,7 +242,7 @@ def sha256_file(path: Path) -> str:
 def write_sha256_sidecar(path: Path) -> Path:
     digest = sha256_file(path)
     sidecar = path.with_name(path.name + ".sha256")
-    sidecar.write_text(f"{digest}  {path.name}\n", encoding="utf-8")
+    sidecar.write_text(f"{digest}  {path.name}\n", encoding="utf-8", newline="\n")
     return sidecar
 
 

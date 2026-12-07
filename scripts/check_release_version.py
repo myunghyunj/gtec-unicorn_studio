@@ -9,7 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packaging"))
-from build_windows import project_version
+from build_windows import project_version  # noqa: E402
 
 
 def validate_release_ref(ref: str, ref_name: str, version: str) -> None:
@@ -28,9 +28,13 @@ def validate_assets(directory: Path, version: str) -> None:
     if actual != expected or any(entry.is_symlink() or not entry.is_file() for entry in entries):
         raise ValueError(f"Expected exactly six release files. Missing {expected - actual}, extra {actual - expected}")
     for name in sorted(payloads):
-        sidecar = (directory / (name + ".sha256")).read_text(encoding="ascii").strip()
-        if not re.fullmatch(r"[0-9a-fA-F]{64}  " + re.escape(name), sidecar):
-            raise ValueError(f"The checksum sidecar must name {name!r}")
+        raw_sidecar = (directory / (name + ".sha256")).read_bytes()
+        try:
+            sidecar = raw_sidecar.decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"The checksum sidecar for {name!r} must be ASCII") from exc
+        if not re.fullmatch(r"[0-9a-fA-F]{64}  " + re.escape(name) + r"\n", sidecar):
+            raise ValueError(f"The checksum sidecar must be LF-terminated and name {name!r}")
 
 
 if __name__ == "__main__":

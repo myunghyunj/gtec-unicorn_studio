@@ -9,7 +9,6 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -22,7 +21,7 @@ import numpy as np
 
 import view_eeg
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings
-from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget, QMainWindow
+from PySide6.QtWidgets import QApplication, QMainWindow
 from unittest.mock import patch
 
 import eeg_plugin_sdk
@@ -324,7 +323,16 @@ def create_plugin(**_kwargs):
             for suffix in ("macos-arm64.dmg", "windows-x64.zip", "windows-x64-setup.exe"):
                 name = f"gtec-unicorn-studio-{version}-{suffix}"
                 (directory / name).touch()
-                (directory / (name + ".sha256")).write_text("a" * 64 + "  " + name + "\n", encoding="ascii")
+                (directory / (name + ".sha256")).write_text(
+                    "a" * 64 + "  " + name + "\n", encoding="ascii", newline="\n"
+                )
+            validate_assets(directory, version)
+            crlf_target = f"gtec-unicorn-studio-{version}-windows-x64.zip"
+            crlf_sidecar = directory / (crlf_target + ".sha256")
+            crlf_sidecar.write_bytes(("a" * 64 + "  " + crlf_target + "\r\n").encode("ascii"))
+            with self.assertRaises(ValueError):
+                validate_assets(directory, version)
+            crlf_sidecar.write_bytes(("a" * 64 + "  " + crlf_target + "\n").encode("ascii"))
             validate_assets(directory, version)
             with self.assertRaises(ValueError):
                 validate_assets(directory, "0.0.0")
@@ -334,7 +342,7 @@ def create_plugin(**_kwargs):
                 validate_assets(directory, version)
             extra.unlink()
             sidecar = next(directory.glob("*.sha256"))
-            sidecar.write_text("a" * 64 + "  wrong.zip\n", encoding="ascii")
+            sidecar.write_text("a" * 64 + "  wrong.zip\n", encoding="ascii", newline="\n")
             with self.assertRaises(ValueError):
                 validate_assets(directory, version)
             sidecar.unlink()
@@ -368,7 +376,10 @@ def create_plugin(**_kwargs):
             zip_path = build_win.create_portable_zip(stage, td_path / "gtec-unicorn-studio-test-windows-x64.zip")
             sidecar = zip_path.with_name(zip_path.name + ".sha256")
             self.assertTrue(zip_path.is_file() and sidecar.is_file())
-            self.assertIn(build_win.sha256_file(zip_path), sidecar.read_text(encoding="utf-8"))
+            self.assertEqual(
+                sidecar.read_bytes(),
+                f"{build_win.sha256_file(zip_path)}  {zip_path.name}\n".encode("ascii"),
+            )
             with zipfile.ZipFile(zip_path, "r") as zf:
                 names = set(zf.namelist())
                 self.assertIn("gtec-Unicorn-Studio/view_eeg.py", names)
