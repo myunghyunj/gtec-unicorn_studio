@@ -321,6 +321,8 @@ class GuidedArchiveTests(unittest.TestCase):
         self.assertFalse(result["capture_complete"])
         self.assertEqual(result["run_status"], "complete")
         self.assertEqual((result["coverage_start_mono_s"], result["coverage_start_recorded_sample"]), (10., 0))
+        self.assertEqual(result["phases"][0]["clean_slots"], 0)
+        self.assertEqual(result["phases"][0]["exclusions"]["unavailable_capture_interval"], 4)
         self.assertIn({"reason": "missing_run_prefix", "start_mono_s": 8., "end_mono_s": 10.},
                       result["unavailable_intervals"])
         run.update(capture_complete=True, unavailable_intervals=[])

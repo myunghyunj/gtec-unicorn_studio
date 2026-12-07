@@ -141,7 +141,27 @@ def _eligible_intervals(phase: Mapping, config: ProtocolConfig) -> list[tuple[fl
     return intervals
 
 
-def _phase_summary(phase: dict, raw: list[dict], config: ProtocolConfig, calibration: Mapping) -> dict:
+def _recorded_support_available(window: AlphaWindow, run: Mapping) -> bool:
+    start = run.get("coverage_start_mono_s")
+    if _finite(start) and window.window_start_s < start:
+        return False
+    first_sample = run.get("coverage_start_recorded_sample")
+    if _integer(first_sample) and _integer(window.recorded_start_sample) and window.recorded_start_sample < first_sample:
+        return False
+    for gap in run.get("unavailable_intervals") or ():
+        if not isinstance(gap, Mapping):
+            continue
+        begin, end = gap.get("start_mono_s"), gap.get("end_mono_s")
+        if _finite(begin) and _finite(end) and window.window_end_s >= begin and window.window_start_s < end:
+            return False
+        left, right = gap.get("recorded_start_sample"), gap.get("recorded_end_sample_exclusive")
+        if (all(_integer(v) for v in (left, right, window.recorded_start_sample, window.recorded_end_sample))
+                and window.recorded_end_sample >= left and window.recorded_start_sample < right):
+            return False
+    return True
+
+
+def _phase_summary(phase: dict, raw: list[dict], config: ProtocolConfig, calibration: Mapping, run: Mapping) -> dict:
     start = phase["acknowledged_onset_s"]
     end = phase.get("actual_presentation_end_s")
     measurement_end = phase.get("measurement_end_s")
@@ -185,9 +205,15 @@ def _phase_summary(phase: dict, raw: list[dict], config: ProtocolConfig, calibra
                     and item.window.window_start_s >= left - config.window_s - 1e-8):
                 slot = idx, math.floor((item.window.window_end_s - left) / config.hop_s + 1e-8)
                 break
-        if slot is None and item.analysis_valid:
-            item = replace(item, analysis_valid=False, feedback_valid=False,
-                           exclusion_reason="outside_realized_measurement", feedback_reason="outside_realized_measurement")
+        if item.analysis_valid:
+            reason = ""
+            if slot is None:
+                reason = "outside_realized_measurement"
+            elif not _recorded_support_available(item.window, run):
+                reason = "unavailable_capture_interval"
+            if reason:
+                item = replace(item, analysis_valid=False, feedback_valid=False,
+                               exclusion_reason=reason, feedback_reason=reason)
         annotated.append(item)
         command = item.feedback_valid and row.get("live_control_permitted") is True and _finite(row.get("boost_command"))
         actions.append(replace(item, feedback_valid=command))
@@ -252,7 +278,8 @@ def summarize_run(rows: Iterable[dict], metadata: Mapping) -> dict:
             scores.append(row["score"])
     cal = metadata.get("calibration") or {}
     summaries = [
-        _phase_summary(phase, features[span], config, calibrations.get(span, {}) if phase["stage"] == "calibration" else cal)
+        _phase_summary(phase, features[span], config, calibrations.get(span, {}) if phase["stage"] == "calibration" else cal,
+                       metadata)
         for span, phase in phases.items() if _finite(phase.get("acknowledged_onset_s"))
     ]
     by_condition = {(s["cycle"], s["condition"]): s for s in summaries if s["stage"] == "preflight"}
