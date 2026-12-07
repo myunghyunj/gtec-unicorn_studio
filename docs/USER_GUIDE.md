@@ -87,7 +87,7 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 
 ## 6. Quick Plugin Starter
 
-`PluginHost` (`src/eeg_plugin_host.py` + `src/eeg_plugin_catalog.py`) lazily discovers search roots in order — `1) <workspace>/plugins/`, `2) --plugin-dir`, `3) UNICORN_PLUGIN_DIRS`, and `4) ~/Documents/gtec-Unicorn Studio/plugins/` (plus legacy `~/Documents/Unicorn EEG Monitor/plugins/` when `UNICORN_PLUGIN_DIRS` is unset) — plus legacy root `<workspace>/*_plugin.py` at startup without importing plugin code until opened.
+`PluginHost` (`src/eeg_plugin_host.py` + `src/eeg_plugin_catalog.py`) lazily discovers search roots in order — `1) <workspace>/plugins/`, `2) --plugin-dir`, `3) UNICORN_PLUGIN_DIRS`, and `4)` (only when `UNICORN_PLUGIN_DIRS` is unset) existing user Documents plugin folders `~/Documents/gtec-Unicorn Studio/plugins/` and legacy `~/Documents/Unicorn EEG Monitor/plugins/` — plus legacy root `<workspace>/*_plugin.py` at startup without importing plugin code until opened.
 
 1. **Single-file plugin (`plugins/my_alpha_plugin.py`):**
 
