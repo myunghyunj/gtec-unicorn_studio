@@ -136,7 +136,7 @@ def _build_enriched_doodle_gteg(
     )
     engine.set_calibration(cal)
 
-    t0 = time.monotonic()
+    t0 = float(rec.start_monotonic) if rec.start_monotonic is not None else time.monotonic()
     tape = nde.GameSessionTape(state_hz=20.0)
     tape.begin_recording(start_mono_s=t0, game_metadata={"channel_mode": "oz"})
     tape.set_calibration(cal)
