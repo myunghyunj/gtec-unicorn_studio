@@ -1,4 +1,4 @@
-; Per-user Windows x64 installer for Unicorn Viewer (GNCL-compliant, modeled on nd2wsi-viewer).
+; Per-user Windows x64 installer for gtec-Unicorn Studio (GNCL-compliant, modeled on nd2wsi-viewer).
 ; Invoked by packaging/build_windows.py via makensis.
 Unicode true
 RequestExecutionLevel user
@@ -21,13 +21,14 @@ ManifestDPIAware true
   !error "ICON_FILE is required"
 !endif
 
-!define APP_NAME "Unicorn Viewer"
-!define APP_EXE "Unicorn-Viewer.exe"
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\UnicornViewer"
+!define APP_NAME "gtec-Unicorn Studio"
+!define APP_EXE "gtec-Unicorn-Studio.exe"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\gtecUnicornStudio"
+!define LEGACY_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\UnicornViewer"
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUTPUT_FILE}"
-InstallDir "$LOCALAPPDATA\Programs\Unicorn Viewer"
+InstallDir "$LOCALAPPDATA\Programs\gtec-Unicorn Studio"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 SetCompressor /SOLID lzma
 
@@ -53,12 +54,40 @@ Function .onInit
     MessageBox MB_OK|MB_ICONSTOP "${APP_NAME} requires 64-bit Windows."
     Abort
   ${EndIf}
+
+  ; When upgrading from v1.0.x/v1.1.x ("Unicorn Viewer") without a /D= override or existing
+  ; gtecUnicornStudio install, default $INSTDIR to the legacy InstallLocation so upgrades
+  ; reuse the user's existing .venv and preserve user data/plugins in place.
+  ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $1 == ""
+  ${AndIf} $INSTDIR == "$LOCALAPPDATA\Programs\gtec-Unicorn Studio"
+    ReadRegStr $0 HKCU "${LEGACY_UNINSTALL_KEY}" "InstallLocation"
+    ${If} $0 != ""
+    ${AndIf} ${FileExists} "$0\*.*"
+      StrCpy $INSTDIR $0
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
-Section "Unicorn Viewer" SecMain
+Section "gtec-Unicorn Studio" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
   File /r "${PAYLOAD_DIR}\*.*"
+
+  ; Clean up legacy v1.0.x/v1.1.x Unicorn Viewer launcher filenames and shortcuts during in-place upgrade
+  Delete "$INSTDIR\Unicorn-Viewer.exe"
+  Delete "$INSTDIR\Unicorn-Viewer.bat"
+  Delete "$DESKTOP\Unicorn Viewer.lnk"
+  Delete "$SMPROGRAMS\Unicorn Viewer\Unicorn Viewer.lnk"
+  Delete "$SMPROGRAMS\Unicorn Viewer\Unicorn Viewer (Simulation).lnk"
+  Delete "$SMPROGRAMS\Unicorn Viewer\Uninstall Unicorn Viewer.lnk"
+  RMDir "$SMPROGRAMS\Unicorn Viewer"
+  ReadRegStr $0 HKCU "${LEGACY_UNINSTALL_KEY}" "InstallLocation"
+  ${If} $0 == ""
+  ${OrIf} $0 == "$INSTDIR"
+  ${OrIfNot} ${FileExists} "$0\Uninstall.exe"
+    DeleteRegKey HKCU "${LEGACY_UNINSTALL_KEY}"
+  ${EndIf}
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -73,7 +102,7 @@ Section "Unicorn Viewer" SecMain
 
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "Unicorn Viewer Contributors"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "gtec-Unicorn Studio Contributors"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -96,8 +125,10 @@ Section "Uninstall"
   Delete "$INSTDIR\pyproject.toml"
   Delete "$INSTDIR\requirements.txt"
   Delete "$INSTDIR\READ-ME.txt"
-  Delete "$INSTDIR\Unicorn-Viewer.bat"
+  Delete "$INSTDIR\gtec-Unicorn-Studio.bat"
   Delete "$INSTDIR\${APP_EXE}"
+  Delete "$INSTDIR\Unicorn-Viewer.bat"
+  Delete "$INSTDIR\Unicorn-Viewer.exe"
   Delete "$INSTDIR\Uninstall.exe"
 
   ; Remove ONLY built-in shipped plugin files so custom user plugins in $INSTDIR\plugins survive!
@@ -138,4 +169,5 @@ Section "Uninstall"
   RMDir "$INSTDIR"
 
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  DeleteRegKey HKCU "${LEGACY_UNINSTALL_KEY}"
 SectionEnd

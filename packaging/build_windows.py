@@ -2,7 +2,7 @@
 """Build and verify GNCL-compliant Windows x64 portable .zip and NSIS -setup.exe.
 
 Modeled after nd2wsi-viewer's packaging/build_windows.py:
-- Compiles the thin native Win64 GUI launcher (`Unicorn-Viewer.exe`) with MSVC.
+- Compiles the thin native Win64 GUI launcher (`gtec-Unicorn-Studio.exe`) with MSVC.
 - Verifies the PE machine header is AMD64 (0x8664).
 - Stages ONLY MIT-licensed project files + launchers (enforces ZERO g.tec GNCL
   vendor binaries or `.venv` files inside the distributable payload).
@@ -79,7 +79,7 @@ SHIPPED_COMMON_TOP_FILES = (
 
 SHIPPED_TOP_FILES = (
     *SHIPPED_COMMON_TOP_FILES,
-    "Unicorn-Viewer.bat",
+    "gtec-Unicorn-Studio.bat",
 )
 
 ALLOWLISTED_COMMON_NESTED_FILES = (
@@ -139,7 +139,7 @@ ALLOWLISTED_WINDOWS_ROOT_FILES = frozenset(
         *ALLOWLISTED_ROOT_PYTHON_MODULES,
         *SHIPPED_TOP_FILES,
         "READ-ME.txt",
-        "Unicorn-Viewer.exe",
+        "gtec-Unicorn-Studio.exe",
     }
 )
 
@@ -150,24 +150,23 @@ ALLOWLISTED_MACOS_RUNTIME_FILES = frozenset({
 })
 
 ALLOWLISTED_WINDOWS_ROOT_DIRS = frozenset({"assets", "docs", "plugins", "scripts", "src"})
-ALLOWLISTED_MACOS_ROOT_DIRS = frozenset({"Unicorn-Viewer.app"})
+ALLOWLISTED_MACOS_ROOT_DIRS = frozenset({"gtec-Unicorn-Studio.app"})
 
 REQUIRED_MACOS_APP_FILES = frozenset(
     {
-        "Unicorn-Viewer.app/Contents/Info.plist",
-        "Unicorn-Viewer.app/Contents/MacOS/UnicornViewer",
-        "Unicorn-Viewer.app/Contents/Resources/launcher.c",
-        "Unicorn-Viewer.app/Contents/_CodeSignature/CodeResources",
-        *(f"Unicorn-Viewer.app/Contents/Resources/runtime/{rel}" for rel in ALLOWLISTED_MACOS_RUNTIME_FILES),
+        "gtec-Unicorn-Studio.app/Contents/Info.plist",
+        "gtec-Unicorn-Studio.app/Contents/MacOS/UnicornStudio",
+        "gtec-Unicorn-Studio.app/Contents/Resources/launcher.c",
+        "gtec-Unicorn-Studio.app/Contents/_CodeSignature/CodeResources",
+        *(f"gtec-Unicorn-Studio.app/Contents/Resources/runtime/{rel}" for rel in ALLOWLISTED_MACOS_RUNTIME_FILES),
     }
 )
 
-ALLOWLISTED_MACOS_APP_FILES = REQUIRED_MACOS_APP_FILES | {"Unicorn-Viewer.app/Contents/Resources/AppIcon.icns"}
+ALLOWLISTED_MACOS_APP_FILES = REQUIRED_MACOS_APP_FILES | {"gtec-Unicorn-Studio.app/Contents/Resources/AppIcon.icns"}
 
 FORBIDDEN_GNCL_PATTERNS = (
     "gpype",
     "gtec_unicorn",
-    "gtec-unicorn",
     "gtec_licensing",
     "unicorn.dll",
     "libunicorn",
@@ -298,7 +297,9 @@ def assert_clean_staged_payload(
         rel = p.relative_to(stage_dir).as_posix()
         parts_low = [part.lower() for part in p.relative_to(stage_dir).parts]
         low = rel.lower()
-        if any(tok in low for tok in FORBIDDEN_GNCL_PATTERNS):
+        if any(tok in low for tok in FORBIDDEN_GNCL_PATTERNS) or re.search(
+            r"(^|/)gtec-unicorn(?!-studio\b)", low
+        ):
             offenders.append(f"gncl:{rel}")
             continue
         if any(part in FORBIDDEN_EXACT_NAMES for part in parts_low):
@@ -311,7 +312,7 @@ def assert_clean_staged_payload(
             if "/" not in rel:
                 if rel not in allowed_root_files:
                     offenders.append(f"unlisted_root:{rel}")
-            elif target == "macos" and rel.startswith("Unicorn-Viewer.app/"):
+            elif target == "macos" and rel.startswith("gtec-Unicorn-Studio.app/"):
                 if rel not in ALLOWLISTED_MACOS_APP_FILES:
                     offenders.append(f"unlisted_app_file:{rel}")
             elif rel not in allowed_nested_files:
@@ -325,7 +326,7 @@ def assert_clean_staged_payload(
 
     required_files = set(allowed_root_files) | set(allowed_nested_files)
     if target == "windows" and not require_exe:
-        required_files.discard("Unicorn-Viewer.exe")
+        required_files.discard("gtec-Unicorn-Studio.exe")
     if target == "macos":
         required_files |= REQUIRED_MACOS_APP_FILES
 
@@ -348,10 +349,10 @@ def assert_gncl_clean_payload(stage_dir: Path) -> None:
 def compile_windows_launcher(build_dir: Path) -> Path:
     from make_icons import build_ico
 
-    ico_path = build_ico(REPO / "assets" / "logo.png", REPO / "packaging" / "UnicornViewer.ico")
+    ico_path = build_ico(REPO / "assets" / "logo.png", REPO / "packaging" / "UnicornStudio.ico")
     build_dir.mkdir(parents=True, exist_ok=True)
-    res_path = build_dir / "unicorn_viewer.res"
-    exe_path = build_dir / "Unicorn-Viewer.exe"
+    res_path = build_dir / "unicorn_studio.res"
+    exe_path = build_dir / "gtec-Unicorn-Studio.exe"
 
     rc_exe = shutil.which("rc")
     cl_exe = shutil.which("cl")
@@ -361,7 +362,7 @@ def compile_windows_launcher(build_dir: Path) -> Path:
         )
 
     subprocess.run(
-        [rc_exe, "/nologo", f"/i{ico_path.parent}", f"/fo{res_path}", str(REPO / "packaging" / "unicorn_viewer.rc")],
+        [rc_exe, "/nologo", f"/i{ico_path.parent}", f"/fo{res_path}", str(REPO / "packaging" / "unicorn_studio.rc")],
         cwd=REPO,
         check=True,
     )
@@ -464,7 +465,7 @@ def stage_payload(stage_dir: Path, exe_path: Path | None, *, repo_root: Path = R
         _copy_required_file(repo_root / rel, stage_dir / rel)
 
     if exe_path is not None:
-        _copy_required_file(exe_path, stage_dir / "Unicorn-Viewer.exe")
+        _copy_required_file(exe_path, stage_dir / "gtec-Unicorn-Studio.exe")
 
     assert_clean_staged_payload(stage_dir, target="windows", require_exe=exe_path is not None)
     return stage_dir
@@ -475,7 +476,7 @@ def create_portable_zip(stage_dir: Path, zip_path: Path) -> Path:
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for file_path in sorted(stage_dir.rglob("*")):
             if file_path.is_file():
-                arcname = f"Unicorn-Viewer/{file_path.relative_to(stage_dir).as_posix()}"
+                arcname = f"gtec-Unicorn-Studio/{file_path.relative_to(stage_dir).as_posix()}"
                 zf.write(file_path, arcname)
     write_sha256_sidecar(zip_path)
     return zip_path
@@ -497,7 +498,7 @@ def build_nsis_installer(stage_dir: Path, out_exe: Path, version: str) -> Path:
             "Install NSIS or pass --skip-installer explicitly."
         )
     out_exe.parent.mkdir(parents=True, exist_ok=True)
-    ico_path = REPO / "packaging" / "UnicornViewer.ico"
+    ico_path = REPO / "packaging" / "UnicornStudio.ico"
     subprocess.run(
         [
             makensis,
@@ -516,7 +517,7 @@ def build_nsis_installer(stage_dir: Path, out_exe: Path, version: str) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build GNCL-compliant Windows x64 Unicorn Viewer distribution.")
+    parser = argparse.ArgumentParser(description="Build GNCL-compliant Windows x64 gtec-Unicorn Studio distribution.")
     parser.add_argument("--out-dir", type=Path, default=REPO / "dist" / "windows")
     parser.add_argument(
         "--skip-installer",
@@ -548,7 +549,7 @@ def main(argv: list[str] | None = None) -> int:
     version = project_version()
     out_dir = args.out_dir.resolve()
     build_dir = REPO / "build" / "windows"
-    stage_dir = out_dir / "Unicorn-Viewer"
+    stage_dir = out_dir / "gtec-Unicorn-Studio"
 
     exe_path = None if args.stage_only else compile_windows_launcher(build_dir)
     stage_payload(stage_dir, exe_path)
@@ -556,13 +557,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Staged and verified Windows source payload (stage-only): {stage_dir}")
         return 0
 
-    zip_path = create_portable_zip(stage_dir, out_dir / f"unicorn-viewer-{version}-windows-x64.zip")
+    zip_path = create_portable_zip(stage_dir, out_dir / f"gtec-unicorn-studio-{version}-windows-x64.zip")
     print(f"Built portable archive: {zip_path}")
 
     if not args.stage_only and not args.skip_installer:
         try:
             setup_exe = build_nsis_installer(
-                stage_dir, out_dir / f"unicorn-viewer-{version}-windows-x64-setup.exe", version
+                stage_dir, out_dir / f"gtec-unicorn-studio-{version}-windows-x64-setup.exe", version
             )
         except FileNotFoundError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)

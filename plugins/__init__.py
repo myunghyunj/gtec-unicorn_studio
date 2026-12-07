@@ -1,4 +1,4 @@
-"""Built-in and user-extensible plugins for the Unicorn Hybrid Black EEG Viewer.
+"""Built-in and user-extensible plugins for gtec-Unicorn Studio.
 
 Plugins inside this directory (either single-file `<name>.py` modules defining
 `PLUGIN_MANIFEST` or `<package>/plugin.json` directories) are discovered via

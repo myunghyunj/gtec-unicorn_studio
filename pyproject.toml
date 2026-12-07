@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "unicorn-eeg-viewer"
+name = "gtec-unicorn-studio"
 version = "1.2.0"
-description = "Cross-platform macOS & Windows 250 Hz EEG viewer, .gteg v1.0 recorder, and extensible neurofeedback/BCI plugin SDK for the g.tec Unicorn Hybrid Black."
+description = "Cross-platform macOS & Windows 250 Hz EEG studio, .gteg v1.0 recorder, and extensible neurofeedback/BCI plugin SDK for the g.tec Unicorn Hybrid Black."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -46,7 +46,10 @@ dev = [
 ]
 
 [project.scripts]
+gtec-unicorn-studio = "view_eeg:main"
+unicorn-studio = "view_eeg:main"
 unicorn-viewer = "view_eeg:main"
+gtec-unicorn-doodle = "nf_doodle_plugin:main"
 unicorn-doodle = "nf_doodle_plugin:main"
 unicorn-hardware-check = "unicorn_hardware_check:main"
 

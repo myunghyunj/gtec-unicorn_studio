@@ -1,4 +1,4 @@
-# Contributing to Unicorn EEG Viewer
+# Contributing to gtec-Unicorn Studio
 
 Contributions, bug fixes, and community plugins (motor-cortex ERD/ERS, P300/SSVEP paradigms, electrode contact calibrators, cognitive workload monitors) are welcome!
 
@@ -14,7 +14,7 @@ python3 -m venv .venv
 No physical headset is required for development — pass `--simulate` to stream synthetic 250 Hz EEG + 3D IMU motion:
 
 ```sh
-./Unicorn-Viewer.command --simulate
+./gtec-Unicorn-Studio.command --simulate
 ```
 
 ## 2. Writing a Custom Plugin

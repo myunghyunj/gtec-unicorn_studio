@@ -13,8 +13,8 @@ from PIL import Image
 
 REPO = Path(__file__).resolve().parents[1]
 LOGO = REPO / "assets" / "logo.png"
-DEFAULT_ICO = REPO / "packaging" / "UnicornViewer.ico"
-DEFAULT_ICNS = REPO / "Unicorn-Viewer.app" / "Contents" / "Resources" / "AppIcon.icns"
+DEFAULT_ICO = REPO / "packaging" / "UnicornStudio.ico"
+DEFAULT_ICNS = REPO / "gtec-Unicorn-Studio.app" / "Contents" / "Resources" / "AppIcon.icns"
 ICO_SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
 ICNS_ENTRIES = (
     ("icon_16x16.png", 16),

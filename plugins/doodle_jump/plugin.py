@@ -117,6 +117,7 @@ class DoodleJumpPlugin:
         self._active_tape_session_id: Optional[int] = None
         self._save_payload_lock = threading.Lock()
         self._pending_unmount_runner: Optional[Callable[[Optional[Path | str]], Optional[Path]]] = None
+        self._pending_unmount_worker_ref: Any = None
         self._enrich_claiming_tape: bool = False
         self._orig_capture = self._orig_start = self._orig_stop = self._orig_apply_appearance = None
         self._wrapped_capture_ref = self._wrapped_start_ref = self._wrapped_stop_ref = self._wrapped_apply_ref = None
@@ -210,8 +211,15 @@ class DoodleJumpPlugin:
                 return
             self._active_tape_session_id = None
         self._last_enriched_gteg = None
+        with self._save_payload_lock:
+            self._pending_unmount_runner = None
+            self._pending_unmount_worker_ref = None
         t0 = float(start_mono_s) if start_mono_s is not None else time.monotonic()
         ws.on_recording_started(path, t0, initial_sample_index=initial_sample_index)
+
+    def _resolve_pending_unmount_worker(self) -> Any:
+        ref = self._pending_unmount_worker_ref
+        return ref() if callable(ref) else ref
 
     def _on_native_recording_started(self, path: Any = "", start_mono_s: Optional[float] = None, *_extra: Any) -> None:
         self._notify_recording_started(path, start_mono_s)
@@ -227,6 +235,13 @@ class DoodleJumpPlugin:
         self._active_tape_session_id = None
         self._custom_menu_actions = []
         self._fold_panels_action = None
+        rec_ctrl_mount = getattr(viewer, "recording", None) if viewer is not None else None
+        cur_worker_mount = getattr(rec_ctrl_mount, "worker", None) if rec_ctrl_mount is not None else None
+        with self._save_payload_lock:
+            pending_w = self._resolve_pending_unmount_worker()
+            if cur_worker_mount is None or pending_w is None or cur_worker_mount is not pending_w:
+                self._pending_unmount_runner = None
+                self._pending_unmount_worker_ref = None
         self.workspace = DoodleJumpWorkspace(
             on_start_record=self._trigger_viewer_record,
             is_recording_active=lambda: bool(
@@ -360,12 +375,8 @@ class DoodleJumpPlugin:
                     self._footer_button = btn
 
             self._sync_segment_button()
-        elif pages is not None and hasattr(pages, "currentChanged") and not self._pages_signal_connected:
-            try:
-                pages.currentChanged.connect(self._on_viewer_page_changed)
-                self._pages_signal_connected = True
-            except Exception:  # noqa: BLE001
-                self._pages_signal_connected = False
+        if self.workspace.side_panels_folded:
+            self.workspace._sync_host_inspector_fold_state()
 
         # Late mount while host recording is already active: immediately attach session tape
         if recorder is not None and bool(getattr(recorder, "recording", False)):
@@ -423,8 +434,6 @@ class DoodleJumpPlugin:
 
     def _on_viewer_page_changed(self, _index: int = 0) -> None:
         self._sync_segment_button()
-        if self.workspace is not None:
-            self.workspace.on_host_page_changed()
 
     def _sync_segment_button(self) -> None:
         btn = self._segment_button
@@ -553,7 +562,9 @@ class DoodleJumpPlugin:
         self_paths = {
             Path(__file__).resolve(),
             Path(__file__).resolve().parent,
+            (Path(__file__).resolve().parent / "plugin.json").resolve(),
             (WORKSPACE_DIR / "nf_doodle_plugin.py").resolve(),
+            (WORKSPACE_DIR / "src" / "nf_doodle_plugin.py").resolve(),
         }
         if target in self_paths:
             self.activate_page()
@@ -634,11 +645,25 @@ class DoodleJumpPlugin:
     def _on_post_save_enrich(self, saved_path: Optional[Path | str]) -> Optional[Path]:
         self._active_tape_session_id = None
         claimed_ws = False
+        rec_ctrl = getattr(self.viewer, "recording", None) if self.viewer is not None else None
+        cur_worker = getattr(rec_ctrl, "worker", None) if rec_ctrl is not None else None
         with self._save_payload_lock:
             unmount_runner = self._pending_unmount_runner
+            pending_w = self._resolve_pending_unmount_worker()
             self._pending_unmount_runner = None
+            self._pending_unmount_worker_ref = None
+            if (
+                unmount_runner is not None
+                and pending_w is not None
+                and cur_worker is not None
+                and cur_worker is not pending_w
+            ):
+                unmount_runner = None
             ws = self.workspace
-            if unmount_runner is None and saved_path is not None and ws is not None and Path(saved_path).is_file():
+            ws_has_session = bool(
+                ws is not None and (ws.tape.recording or ws._live_recorder_session)
+            )
+            if unmount_runner is None and saved_path is not None and ws_has_session and Path(saved_path).is_file():
                 self._enrich_claiming_tape = True
                 claimed_ws = True
         if saved_path is None:
@@ -660,7 +685,7 @@ class DoodleJumpPlugin:
                 raise
             self._last_enriched_gteg = enriched
             return enriched
-        if ws is None:
+        if ws is None or not ws_has_session:
             return target
         try:
             enriched = ws.finalize_tape_on_save_worker(target)
@@ -886,7 +911,6 @@ class DoodleJumpPlugin:
                         pass
             self._sync_appearance()
             self._sync_segment_button()
-            self.workspace._sync_host_inspector_fold_state()
 
         self.workspace.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
 
@@ -902,9 +926,17 @@ class DoodleJumpPlugin:
         if self.viewer is not None:
             pages = getattr(self.viewer, "pages", None)
             if pages is not None and pages.indexOf(self.workspace) >= 0:
+                was_current = pages.currentWidget() is self.workspace
                 pages.removeWidget(self.workspace)
-                if getattr(self.viewer, "montage", None) is not None:
-                    pages.setCurrentWidget(self.viewer.montage)
+                if was_current:
+                    if getattr(self.viewer, "montage", None) is not None:
+                        pages.setCurrentWidget(self.viewer.montage)
+                    upd_sel = getattr(self.viewer, "update_selection", None)
+                    if callable(upd_sel):
+                        try:
+                            upd_sel()
+                        except Exception:  # noqa: BLE001
+                            pass
             self._sync_segment_button()
 
         win = _PopoutWindow(on_close_callback=self.dock_in_viewer)
@@ -1101,12 +1133,19 @@ class DoodleJumpPlugin:
             stream_lbl = getattr(self.viewer, "stream", None)
             if stream_lbl is not None and callable(getattr(stream_lbl, "setText", None)):
                 stream_lbl.setText(REPLAY_BADGE_TEXT)
-                set_tone = getattr(self.viewer, "_set_stream_tone", None)
-                if callable(set_tone):
-                    try:
-                        set_tone("replay")
-                    except Exception:  # noqa: BLE001
-                        pass
+                if callable(getattr(stream_lbl, "setProperty", None)):
+                    stream_lbl.setProperty("tone", "replay")
+                    st = stream_lbl.style() if callable(getattr(stream_lbl, "style", None)) else None
+                    if st is not None:
+                        st.unpolish(stream_lbl)
+                        st.polish(stream_lbl)
+                if hasattr(self.viewer, "_last_reading"):
+                    colors = getattr(self.viewer, "colors", None)
+                    self.viewer._last_reading = (
+                        (REPLAY_BADGE_TEXT, colors["label"])
+                        if isinstance(colors, dict) and "label" in colors
+                        else None
+                    )
             pages = getattr(self.viewer, "pages", None)
             count_lbl = getattr(self.viewer, "count", None)
             if pages is not None and pages.currentWidget() is self.workspace and count_lbl is not None and callable(getattr(count_lbl, "setText", None)):
@@ -1135,7 +1174,8 @@ class DoodleJumpPlugin:
 
         rec_ctrl_unmount = getattr(self.viewer, "recording", None) if self.viewer is not None else None
         recorder_unmount = getattr(self.buffer, "recorder", None) if self.buffer is not None else None
-        save_inflight = bool(rec_ctrl_unmount is not None and getattr(rec_ctrl_unmount, "worker", None) is not None)
+        cur_worker_unmount = getattr(rec_ctrl_unmount, "worker", None) if rec_ctrl_unmount is not None else None
+        save_inflight = bool(cur_worker_unmount is not None)
         rec_pending = bool(
             recorder_unmount is not None
             and (getattr(recorder_unmount, "recording", False) or getattr(recorder_unmount, "pending", False))
@@ -1144,6 +1184,9 @@ class DoodleJumpPlugin:
             flush_buffer_raw_listeners(self.buffer, timeout=2.0)
 
         captured_for_legacy: Optional[tuple[dict[str, Any], dict[str, Any]]] = None
+        with self._save_payload_lock:
+            self._pending_unmount_runner = None
+            self._pending_unmount_worker_ref = None
         if self.workspace is not None:
             self.workspace._unbind_host_replay()
             if rec_pending or save_inflight:
@@ -1155,11 +1198,31 @@ class DoodleJumpPlugin:
                         p_ref = weakref.ref(self)
                         cb = lambda out_p: setattr(p_ref(), "_last_enriched_gteg", out_p) if p_ref() is not None else None
                         if self._used_native_enricher and rec_ctrl_unmount is not None:
+                            runner_holder: list[Any] = [None]
+
+                            def _clear_exhausted_runner() -> None:
+                                p_obj = p_ref()
+                                if p_obj is None:
+                                    return
+                                with p_obj._save_payload_lock:
+                                    if p_obj._pending_unmount_runner is runner_holder[0]:
+                                        p_obj._pending_unmount_runner = None
+                                        p_obj._pending_unmount_worker_ref = None
+
                             runner = make_doodle_unmount_enricher(
-                                rec_ctrl_unmount, captured[0], captured[1], on_enriched=cb
+                                rec_ctrl_unmount,
+                                captured[0],
+                                captured[1],
+                                on_enriched=cb,
+                                on_exhausted=_clear_exhausted_runner,
                             )
-                            if save_inflight:
+                            runner_holder[0] = runner
+                            if save_inflight and cur_worker_unmount is not None:
                                 self._pending_unmount_runner = runner
+                                try:
+                                    self._pending_unmount_worker_ref = weakref.ref(cur_worker_unmount)
+                                except TypeError:
+                                    self._pending_unmount_worker_ref = cur_worker_unmount
                         else:
                             captured_for_legacy = captured
 
@@ -1272,7 +1335,7 @@ def create_plugin(
     guard_mode: str = "dry_cap", sensitivity: str = "balanced", frame_size: int = 10,
     overwrite: bool = False, **_ignored_kwargs: Any,
 ) -> DoodleJumpPlugin:
-    """Standard plugin factory entrypoint for `ViewerWindow` / `Unicorn-Viewer.app` discovery."""
+    """Standard plugin factory entrypoint for `ViewerWindow` / `gtec-Unicorn-Studio.app` discovery."""
     return DoodleJumpPlugin(
         log_dir=log_dir, auto_record_path=auto_record_path,
         guard_mode=guard_mode, sensitivity=sensitivity, frame_size=frame_size,

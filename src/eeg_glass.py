@@ -67,11 +67,11 @@ def _cocoa_material():
     except objc.nosuchclass_error:
         return None
 
-    class UnicornViewerPassiveBackdrop(AppKit.NSView):
+    class UnicornStudioPassiveBackdrop(AppKit.NSView):
         def hitTest_(self, point):
             return None
 
-    return AppKit, objc, effect_class, UnicornViewerPassiveBackdrop
+    return AppKit, objc, effect_class, UnicornStudioPassiveBackdrop
 
 
 def prepare_glass_window(window):
@@ -108,7 +108,7 @@ class _CocoaGlass:
         self.backdrop = passive_view.alloc().initWithFrame_(frame)
         self.backdrop.setAutoresizingMask_(autoresize)
         self.effect = effect_class.alloc().initWithFrame_(frame)
-        self.effect.setIdentifier_("UnicornViewer.InspectorMaterial")
+        self.effect.setIdentifier_("UnicornStudio.InspectorMaterial")
         self.effect.setCornerRadius_(radius)
         self.effect.setAutoresizingMask_(autoresize)
         self.backdrop.addSubview_(self.effect)

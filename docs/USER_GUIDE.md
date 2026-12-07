@@ -1,6 +1,6 @@
-# Unicorn EEG Monitor — User Guide & CLI Reference
+# gtec-Unicorn Studio — User Guide & CLI Reference
 
-Detailed controls, screenshots, recording format specifications, plugin starter templates, and CLI usage for **Unicorn EEG Monitor**.
+Detailed controls, screenshots, recording format specifications, plugin starter templates, and CLI usage for **gtec-Unicorn Studio**.
 
 ---
 
@@ -47,7 +47,7 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 ## 3. Recording Formats (`.gteg` v1.0 & CSV)
 
 - **Lossless `.gteg` v1.0 (`src/gteg_format.py`):** Preserves the Hybrid Black’s DC-coupled 24-bit raw EEG **without compression loss or 16-bit EDF quantization**, storing unfiltered 17-channel `float32` scans, telemetry, `float64` arrival timestamps, exact `uint32` hardware counters, events, optional 10 Hz alpha rows, and SHA-256 digests in a lossless ZIP container. *(24-bit BDF+ export is planned for clinical/research interoperability.)*
-- **CSV logging:** Pass `--record session.csv` (`--raw` for unfiltered output, `--notch 50|60|both|off`) to stream to a unique non-clobbering CSV file alongside live display.
+- **CSV logging:** Pass `--record session.csv` (`--raw` for unfiltered output, `--notch 50|60|off`) to stream to a unique non-clobbering CSV file alongside live display.
 
 ---
 
@@ -55,14 +55,14 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 
 ### macOS (Apple Silicon, macOS 14+, Python 3.10–3.14)
 
-- **Release `.dmg`:** Drag **Unicorn-Viewer.app** from the disk image to `Applications`, eject the disk image, and open the app. First launch requires an internet connection and either `uv` or a supported Python installation (Python 3.12 recommended); subsequent launches reuse the environment under `~/Library/Application Support/Unicorn Viewer` (setup logs are written to `~/Library/Application Support/Unicorn Viewer/setup.log`). Because releases are ad-hoc signed, use **right-click → Open** or run `xattr -dr com.apple.quarantine /Applications/Unicorn-Viewer.app` if Gatekeeper prompts.
-- **Live headset:** Turn on the headset, close other apps using it, open Unicorn Viewer, and grant Bluetooth permission when prompted. To select a specific unit, run `open -a /Applications/Unicorn-Viewer.app --args --serial UN-XXXX.XX.XX` (or `./Unicorn-Viewer.command --serial UN-XXXX.XX.XX` from source).
-- **Local `.app` & `.dmg` build:** Run `./scripts/build_macos_app.sh` (`open Unicorn-Viewer.app`) or package a GNCL-compliant `.dmg` with `./packaging/build_macos_dmg.sh`. If `codesign` reports Finder xattrs inside a synced Desktop folder, build from an unsynced folder ([Apple QA1940](https://developer.apple.com/library/archive/qa/qa1940/_index.html)).
+- **Release `.dmg`:** Drag **gtec-Unicorn-Studio.app** from the disk image to `Applications`, eject the disk image, and open the app. First launch requires an internet connection and either `uv` or a supported Python installation (Python 3.12 recommended); subsequent launches reuse the environment under `~/Library/Application Support/gtec-Unicorn Studio` (setup logs are written to `~/Library/Application Support/gtec-Unicorn Studio/setup.log`). Because releases are ad-hoc signed, use **right-click → Open** or run `xattr -dr com.apple.quarantine /Applications/gtec-Unicorn-Studio.app` if Gatekeeper prompts.
+- **Live headset:** Turn on the headset, close other apps using it, open gtec-Unicorn Studio, and grant Bluetooth permission when prompted. To select a specific unit, run `open -a /Applications/gtec-Unicorn-Studio.app --args --serial UN-XXXX.XX.XX` (or `./gtec-Unicorn-Studio.command --serial UN-XXXX.XX.XX` from source).
+- **Local `.app` & `.dmg` build:** Run `./scripts/build_macos_app.sh` (`open gtec-Unicorn-Studio.app`) or package a GNCL-compliant `.dmg` with `./packaging/build_macos_dmg.sh`. If `codesign` reports Finder xattrs inside a synced Desktop folder, build from an unsynced folder ([Apple QA1940](https://developer.apple.com/library/archive/qa/qa1940/_index.html)).
 
 ### Windows (64-bit Windows 10/11, Python 3.10–3.14)
 
-- **Release installer / portable ZIP:** Run `unicorn-viewer-<version>-windows-x64-setup.exe` (per-user installer, no admin prompt) or extract the portable `.zip` and launch `Unicorn-Viewer.exe`. First launch runs `scripts\setup_windows.ps1` to install PyPI packages into `.venv` without redistributing g.tec GNCL binaries.
-- **Live headset:** Pair in **Windows Settings → Bluetooth & devices**, close Unicorn Suite, and launch `Unicorn-Viewer.exe` or `Unicorn-Viewer.bat`.
+- **Release installer / portable ZIP:** Run `gtec-unicorn-studio-<version>-windows-x64-setup.exe` (per-user installer, no admin prompt) or extract the portable `.zip` and launch `gtec-Unicorn-Studio.exe`. First launch runs `scripts\setup_windows.ps1` to install PyPI packages into `.venv` without redistributing g.tec GNCL binaries.
+- **Live headset:** Pair in **Windows Settings → Bluetooth & devices**, close Unicorn Suite, and launch `gtec-Unicorn-Studio.exe` or `gtec-Unicorn-Studio.bat`.
 - **Local Windows build:** From an MSVC x64 Developer Prompt, run `.venv\Scripts\python packaging\build_windows.py`.
 
 ---
@@ -71,9 +71,9 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 
 ```sh
 # Launch directly into a built-in plugin (simulation mode)
-./Unicorn-Viewer.command --simulate --open-plugin doodle_jump
-./Unicorn-Viewer.command --simulate --open-plugin alpha_ring_runner
-./Unicorn-Viewer.command --simulate --plugin doodle_jump --open-plugin alpha_calm_trainer
+./gtec-Unicorn-Studio.command --simulate --open-plugin doodle_jump
+./gtec-Unicorn-Studio.command --simulate --open-plugin alpha_ring_runner
+./gtec-Unicorn-Studio.command --simulate --plugin doodle_jump --open-plugin alpha_calm_trainer
 
 # Inspect, export, or import .gteg archives
 .venv/bin/python src/gteg_format.py inspect fixtures/sample_replay_check.gteg
@@ -90,7 +90,7 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 
 ## 6. Quick Plugin Starter
 
-`PluginHost` (`src/eeg_plugin_host.py` + `src/eeg_plugin_catalog.py`) lazily discovers `plugins/`, `~/Documents/Unicorn EEG Monitor/plugins/`, `--plugin-dir`, `UNICORN_PLUGIN_DIRS`, and root `*_plugin.py` at startup without importing plugin code until opened.
+`PluginHost` (`src/eeg_plugin_host.py` + `src/eeg_plugin_catalog.py`) lazily discovers search roots in order — `1) <workspace>/plugins/`, `2) --plugin-dir`, `3) UNICORN_PLUGIN_DIRS`, and `4) ~/Documents/gtec-Unicorn Studio/plugins/` (plus legacy `~/Documents/Unicorn EEG Monitor/plugins/` when `UNICORN_PLUGIN_DIRS` is unset) — plus legacy root `<workspace>/*_plugin.py` at startup without importing plugin code until opened.
 
 1. **Single-file plugin (`plugins/my_alpha_plugin.py`):**
 

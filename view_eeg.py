@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-time Unicorn Hybrid Black EEG waveform viewer using g.Pype 4.2+.
+"""Real-time g.tec Unicorn Hybrid Black EEG studio & waveform viewer using g.Pype 4.2+.
 
 Streams synchronized EEG and motion into a shared, bounded viewer buffer.
 """
@@ -342,7 +342,7 @@ def build_pipeline(args: argparse.Namespace):
             include_accel=True, include_gyro=True, include_aux=True,
         )
     # Name the Qt application before g.Pype constructs windows and menus.
-    app_name = "Unicorn Viewer"
+    app_name = "gtec-Unicorn Studio"
     qcore_app.setApplicationName(app_name)
     QApplication.setApplicationDisplayName(app_name)
     app = viewer_app_cls(caption=app_name, app=QApplication.instance(), theme="system")
@@ -512,7 +512,7 @@ def restart_viewer(argv):
             except OSError:
                 pass
     if sys.platform == "win32" and getattr(os.execv, "__module__", "") in ("nt", "posix", "os"):
-        win_launcher = Path(__file__).resolve().parent / "Unicorn-Viewer.exe"
+        win_launcher = Path(__file__).resolve().parent / "gtec-Unicorn-Studio.exe"
         exe_lower = Path(sys.executable).name.lower()
         if win_launcher.is_file() and exe_lower == "pythonw.exe":
             subprocess.Popen([str(win_launcher), *argv[1:]])
@@ -524,9 +524,13 @@ def restart_viewer(argv):
     if project.match("*.app/Contents/Resources/runtime"):
         contents = project.parents[1]
     else:
-        contents = project / "Unicorn-Viewer.app" / "Contents"
-    launcher = contents / "MacOS" / "UnicornViewer"
-    if sys._xoptions.get("unicorn_viewer_bundle") == str(launcher) and launcher.is_file():
+        contents = project / "gtec-Unicorn-Studio.app" / "Contents"
+    launcher = contents / "MacOS" / "UnicornStudio"
+    bundle_opt = (
+        sys._xoptions.get("unicorn_studio_bundle")
+        or sys._xoptions.get("unicorn_viewer_bundle")
+    )
+    if bundle_opt == str(launcher) and launcher.is_file():
         os.execv(launcher, [str(launcher), *argv[1:]])
     os.execv(sys.executable, [sys.executable, *argv])
 

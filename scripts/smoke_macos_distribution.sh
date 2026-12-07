@@ -5,7 +5,7 @@ repo_dir="$(cd "$(dirname "$0")/.." && pwd)"
 scratch="$(mktemp -d)"
 mount_dir="$scratch/mount"
 installed="$scratch/Installed Applications"
-app="$installed/Unicorn-Viewer.app"
+app="$installed/gtec-Unicorn-Studio.app"
 test_home="$scratch/Test User"
 mounted=0
 cleanup() {
@@ -18,12 +18,12 @@ mkdir "$mount_dir" "$installed" "$test_home"
 
 hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$1"
 mounted=1
-ditto "$mount_dir/Unicorn-Viewer.app" "$app"
+ditto "$mount_dir/gtec-Unicorn-Studio.app" "$app"
 hdiutil detach "$mount_dir"
 mounted=0
 chmod -R a-w "$installed"
 codesign --verify --deep --strict "$app"
-support="$test_home/Library/Application Support/Unicorn Viewer"
+support="$test_home/Library/Application Support/gtec-Unicorn Studio"
 
 # Launch Services may return while the app is still running its first-time setup.
 # Wait for the viewer itself to report the first simulated frames on a visible Cocoa window.

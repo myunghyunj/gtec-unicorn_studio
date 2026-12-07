@@ -57,12 +57,13 @@ class PublicRepoReadinessTest(unittest.TestCase):
             "docs/USER_GUIDE.md",
             "docs/PLUGIN_ARCHITECTURE.md",
             "docs/CUSTOM_PLUGINS.md",
-            "Unicorn-Viewer.bat",
+            "gtec-Unicorn-Studio.bat",
+            "gtec-Unicorn-Studio.command",
             "scripts/build_macos_app.sh",
             "scripts/setup_macos.command",
             "scripts/setup_windows.ps1",
             "packaging/launcher_win.c",
-            "packaging/unicorn_viewer.rc",
+            "packaging/unicorn_studio.rc",
             "packaging/make_icons.py",
             "packaging/build_windows.py",
             "packaging/windows-installer.nsi",
@@ -113,8 +114,8 @@ class PublicRepoReadinessTest(unittest.TestCase):
             "qt_plugins_mirror/plugins",
             "s3e2_hybrid_black.py",
             "AGENT_SYNC.md",
-            "Unicorn-Viewer-Source.zip",
-            "Unicorn-Viewer.app/Contents/MacOS/UnicornViewer",
+            "gtec-Unicorn-Studio-Source.zip",
+            "gtec-Unicorn-Studio.app/Contents/MacOS/UnicornStudio",
         )
         for candidate in must_ignore:
             proc = subprocess.run(
@@ -307,11 +308,11 @@ def create_plugin(**_kwargs):
             self.assertEqual(manifest["version"], plugin["version"])
             self.assertEqual(manifest["description"], plugin["description"])
         self.assertIn(version, BUNDLED_RELEASE_NOTES)
-        with (REPO_ROOT / "Unicorn-Viewer.app/Contents/Info.plist").open("rb") as stream:
+        with (REPO_ROOT / "gtec-Unicorn-Studio.app/Contents/Info.plist").open("rb") as stream:
             plist = plistlib.load(stream)
         self.assertEqual(plist["CFBundleShortVersionString"], version)
         self.assertEqual(plist["CFBundleVersion"], version)
-        resource = (REPO_ROOT / "packaging/unicorn_viewer.rc").read_text(encoding="utf-8")
+        resource = (REPO_ROOT / "packaging/unicorn_studio.rc").read_text(encoding="utf-8")
         native = version.replace(".", ",") + ",0"
         for key in ("FILEVERSION", "PRODUCTVERSION"):
             self.assertRegex(resource, r"(?m)^" + key + r"\s+" + native + r"$")
@@ -321,7 +322,7 @@ def create_plugin(**_kwargs):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             for suffix in ("macos-arm64.dmg", "windows-x64.zip", "windows-x64-setup.exe"):
-                name = f"unicorn-viewer-{version}-{suffix}"
+                name = f"gtec-unicorn-studio-{version}-{suffix}"
                 (directory / name).touch()
                 (directory / (name + ".sha256")).write_text("a" * 64 + "  " + name + "\n", encoding="ascii")
             validate_assets(directory, version)
@@ -353,31 +354,34 @@ def create_plugin(**_kwargs):
 
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
-            ico = make_icons.build_ico(REPO_ROOT / "assets" / "logo.png", td_path / "UnicornViewer.ico")
+            ico = make_icons.build_ico(REPO_ROOT / "assets" / "logo.png", td_path / "UnicornStudio.ico")
             self.assertTrue(ico.is_file())
             self.assertEqual(ico.read_bytes()[:4], b"\x00\x00\x01\x00")
 
-            stage = build_win.stage_payload(td_path / "Unicorn-Viewer", exe_path=None)
+            stage = build_win.stage_payload(td_path / "gtec-Unicorn-Studio", exe_path=None)
             self.assertTrue((stage / "view_eeg.py").is_file())
             self.assertTrue((stage / "src" / "eeg_stream.py").is_file())
-            self.assertTrue((stage / "Unicorn-Viewer.bat").is_file())
+            self.assertTrue((stage / "gtec-Unicorn-Studio.bat").is_file())
             self.assertTrue((stage / "scripts" / "setup_windows.ps1").is_file())
             self.assertTrue((stage / "docs" / "THIRD_PARTY_NOTICES.md").is_file())
 
-            zip_path = build_win.create_portable_zip(stage, td_path / "unicorn-viewer-test-windows-x64.zip")
+            zip_path = build_win.create_portable_zip(stage, td_path / "gtec-unicorn-studio-test-windows-x64.zip")
             sidecar = zip_path.with_name(zip_path.name + ".sha256")
             self.assertTrue(zip_path.is_file() and sidecar.is_file())
             self.assertIn(build_win.sha256_file(zip_path), sidecar.read_text(encoding="utf-8"))
             with zipfile.ZipFile(zip_path, "r") as zf:
                 names = set(zf.namelist())
-                self.assertIn("Unicorn-Viewer/view_eeg.py", names)
-                self.assertIn("Unicorn-Viewer/assets/logo.png", names)
+                self.assertIn("gtec-Unicorn-Studio/view_eeg.py", names)
+                self.assertIn("gtec-Unicorn-Studio/assets/logo.png", names)
                 self.assertFalse(any("gtec_unicorn" in n.lower() or "gpype" in n.lower() for n in names))
 
-            # Verify GNCL non-redistribution guardrail rejects vendor binaries
-            (stage / "gtec_unicorn.dll").write_bytes(b"MZ")
-            with self.assertRaises(RuntimeError):
-                build_win.assert_gncl_clean_payload(stage)
+            # Verify GNCL non-redistribution guardrail rejects vendor binaries & PyPI wheels
+            for bad_vendor in ("gtec_unicorn.dll", "gtec-unicorn-2.0.0.tar.gz"):
+                bad_v_path = stage / bad_vendor
+                bad_v_path.write_bytes(b"MZ")
+                with self.assertRaises(RuntimeError):
+                    build_win.assert_gncl_clean_payload(stage)
+                bad_v_path.unlink()
 
     def test_strict_allowlist_staging_excludes_sentinels_on_windows_and_macos(self) -> None:
         spec = importlib.util.spec_from_file_location(
@@ -406,8 +410,8 @@ def create_plugin(**_kwargs):
             required_rel_files = {
                 *build_win.ALLOWLISTED_PYTHON_MODULES,
                 *build_win.SHIPPED_COMMON_TOP_FILES,
-                "Unicorn-Viewer.bat",
-                "Unicorn-Viewer.command",
+                "gtec-Unicorn-Studio.bat",
+                "gtec-Unicorn-Studio.command",
                 "packaging/WINDOWS-README.txt",
                 *build_win.ALLOWLISTED_WINDOWS_NESTED_FILES,
                 *build_win.ALLOWLISTED_MACOS_NESTED_FILES,
@@ -417,8 +421,8 @@ def create_plugin(**_kwargs):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO_ROOT / rel, dst)
 
-            if sys.platform == "darwin" and (REPO_ROOT / "Unicorn-Viewer.app").is_dir():
-                shutil.copytree(REPO_ROOT / "Unicorn-Viewer.app", fake_repo / "Unicorn-Viewer.app")
+            if sys.platform == "darwin" and (REPO_ROOT / "gtec-Unicorn-Studio.app").is_dir():
+                shutil.copytree(REPO_ROOT / "gtec-Unicorn-Studio.app", fake_repo / "gtec-Unicorn-Studio.app")
 
             # Seed synthetic private/scratch sentinels into the source tree
             for sentinel in sentinels:
@@ -457,7 +461,7 @@ def create_plugin(**_kwargs):
                     broken_link.unlink()
 
             # 2. macOS DMG staging helper must also exclude every sentinel and pass strict audit
-            if sys.platform == "darwin" and (fake_repo / "Unicorn-Viewer.app" / "Contents" / "MacOS" / "UnicornViewer").is_file():
+            if sys.platform == "darwin" and (fake_repo / "gtec-Unicorn-Studio.app" / "Contents" / "MacOS" / "UnicornStudio").is_file():
                 mac_stage = td_path / "mac_stage"
                 proc = subprocess.run(
                     [
@@ -479,7 +483,7 @@ def create_plugin(**_kwargs):
                     0,
                     f"macOS DMG staging failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
                 )
-                app = mac_stage / "Unicorn-Viewer.app"
+                app = mac_stage / "gtec-Unicorn-Studio.app"
                 self.assertEqual(list(mac_stage.iterdir()), [app])
                 payload = app / "Contents" / "Resources" / "runtime"
                 for sentinel in sentinels:
@@ -490,7 +494,7 @@ def create_plugin(**_kwargs):
                 self.assertTrue((payload / "view_eeg.py").is_file())
                 self.assertTrue((payload / "scripts/setup_macos.command").is_file())
                 self.assertTrue((payload / "plugins/doodle_jump/plugin.json").is_file())
-                self.assertTrue((app / "Contents/MacOS/UnicornViewer").is_file())
+                self.assertTrue((app / "Contents/MacOS/UnicornStudio").is_file())
                 build_win.assert_clean_staged_payload(mac_stage, target="macos")
 
                 for bad_mac in (payload / "private.gteg", mac_stage / "view_eeg.py"):
@@ -533,7 +537,7 @@ def create_plugin(**_kwargs):
         # 2. Missing NSIS fails non-zero unless --skip-installer is passed
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
-            fake_exe = td_path / "Unicorn-Viewer.exe"
+            fake_exe = td_path / "gtec-Unicorn-Studio.exe"
             fake_exe.write_bytes(b"MZ")
             with (
                 patch.object(build_win.shutil, "which", return_value=None),
@@ -573,7 +577,7 @@ def create_plugin(**_kwargs):
             env = dict(os.environ, PATH=str(directory) + os.pathsep + os.environ["PATH"], DMG_TEST_LOG=str(calls))
             out = directory / "out"
             out.mkdir()
-            prior = out / f"unicorn-viewer-{project_version()}-macos-arm64.dmg"
+            prior = out / f"gtec-unicorn-studio-{project_version()}-macos-arm64.dmg"
             prior.write_bytes(b"previous build")
             completed = subprocess.run(
                 [str(REPO_ROOT / "packaging/build_macos_dmg.sh"), "--skip-app-build", str(out)],
@@ -596,7 +600,7 @@ def create_plugin(**_kwargs):
         self.assertIn("-mmacosx-version-min=", build_app_sh)
 
         if sys.platform == "darwin":
-            bin_path = REPO_ROOT / "Unicorn-Viewer.app" / "Contents" / "MacOS" / "UnicornViewer"
+            bin_path = REPO_ROOT / "gtec-Unicorn-Studio.app" / "Contents" / "MacOS" / "UnicornStudio"
             self.assertTrue(bin_path.is_file(), f"Expected built macOS launcher binary at {bin_path}")
             archs = subprocess.run(
                 ["lipo", "-archs", str(bin_path)],
@@ -619,9 +623,9 @@ def create_plugin(**_kwargs):
     def test_setup_markers_argument_forwarding_and_readonly_dmg_guard(self) -> None:
         launcher_c = (REPO_ROOT / "packaging" / "launcher_win.c").read_text(encoding="utf-8")
         setup_ps1 = (REPO_ROOT / "scripts" / "setup_windows.ps1").read_text(encoding="utf-8")
-        bat = (REPO_ROOT / "Unicorn-Viewer.bat").read_text(encoding="utf-8")
+        bat = (REPO_ROOT / "gtec-Unicorn-Studio.bat").read_text(encoding="utf-8")
         setup_mac = (REPO_ROOT / "scripts" / "setup_macos.command").read_text(encoding="utf-8")
-        cmd_mac = (REPO_ROOT / "Unicorn-Viewer.command").read_text(encoding="utf-8")
+        cmd_mac = (REPO_ROOT / "gtec-Unicorn-Studio.command").read_text(encoding="utf-8")
 
         # Windows launcher sets Documents cwd, checks SHA-256 stamp, forwards all CLI args
         self.assertIn("SHGetKnownFolderPath", launcher_c)
@@ -638,7 +642,7 @@ def create_plugin(**_kwargs):
 
         if sys.platform == "darwin":
             with tempfile.TemporaryDirectory() as td:
-                ro_root = Path(td) / "Unicorn Viewer"
+                ro_root = Path(td) / "gtec-Unicorn Studio"
                 (ro_root / "scripts").mkdir(parents=True)
                 shutil.copy2(REPO_ROOT / "scripts" / "setup_macos.command", ro_root / "scripts" / "setup_macos.command")
                 shutil.copy2(REPO_ROOT / "requirements.txt", ro_root / "requirements.txt")
@@ -744,8 +748,8 @@ def create_plugin(**_kwargs):
                 # 3. unicorn_hardware_check --runs-root defaults to user Documents under read-only or site-packages
                 import unicorn_hardware_check as uhc
 
-                expected_user_runs = Path.home() / "Documents" / "Unicorn EEG Monitor" / "runs"
-                bundle = Path(td) / "My EEG Viewer.app" / "Contents" / "Resources" / "runtime"
+                expected_user_runs = Path.home() / "Documents" / "gtec-Unicorn Studio" / "runs"
+                bundle = Path(td) / "My EEG Studio.app" / "Contents" / "Resources" / "runtime"
                 bundle.mkdir(parents=True)
                 self.assertEqual(uhc._resolve_default_runs_root(bundle), expected_user_runs)
                 if os.name != "nt":
@@ -769,13 +773,13 @@ def create_plugin(**_kwargs):
             ]
             active_text = "\n".join(active_lines)
             self.assertNotIn(
-                '& (Join-Path $extractedDir "Unicorn-Viewer.exe") --help',
+                '& (Join-Path $extractedDir "gtec-Unicorn-Studio.exe") --help',
                 active_text,
                 f"{wf_rel} must not launch /SUBSYSTEM:WINDOWS launcher asynchronously via &",
             )
             self.assertRegex(
                 active_text,
-                r'(?m)^\s*\$proc\s*=\s*Start-Process\b[^\n]*Unicorn-Viewer\.exe[^\n]*-PassThru\b[^\n]*-Wait\b',
+                r'(?m)^\s*\$proc\s*=\s*Start-Process\b[^\n]*gtec-Unicorn-Studio\.exe[^\n]*-PassThru\b[^\n]*-Wait\b',
                 f"{wf_rel} missing active synchronous Start-Process -PassThru -Wait Windows smoke step",
             )
             self.assertRegex(
@@ -851,6 +855,49 @@ def create_plugin(**_kwargs):
                     viewer.plugin_host.unmount_all()
                     win.close()
                     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def test_legacy_qsettings_migration_nsis_inplace_upgrade_and_doodle_cli_branding(self) -> None:
+        import contextlib
+        import io
+
+        import eeg_window
+        import nf_doodle_plugin
+
+        # 1. One-time QSettings migration copies legacy preferences only when primary is empty
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            legacy_ini = QSettings(str(td_path / "legacy.ini"), QSettings.Format.IniFormat)
+            primary_ini = QSettings(str(td_path / "primary.ini"), QSettings.Format.IniFormat)
+            legacy_ini.setValue("appearance/mode", "dark")
+            legacy_ini.setValue("spectrogram/colormap", "parula")
+            legacy_ini.sync()
+
+            self.assertTrue(eeg_window._migrate_legacy_preferences(primary_ini, legacy_ini))
+            self.assertEqual(primary_ini.value("appearance/mode"), "dark")
+            self.assertEqual(primary_ini.value("spectrogram/colormap"), "parula")
+
+            # Subsequent launches never overwrite user changes in primary settings
+            primary_ini.setValue("appearance/mode", "light")
+            self.assertFalse(eeg_window._migrate_legacy_preferences(primary_ini, legacy_ini))
+            self.assertEqual(primary_ini.value("appearance/mode"), "light")
+
+        # 2. Windows NSIS installer defaults to legacy InstallLocation on v1.0.x upgrade & smoke checks cleanup
+        nsi_text = (REPO_ROOT / "packaging" / "windows-installer.nsi").read_text(encoding="utf-8")
+        self.assertIn('ReadRegStr $0 HKCU "${LEGACY_UNINSTALL_KEY}" "InstallLocation"', nsi_text)
+        self.assertIn("StrCpy $INSTDIR $0", nsi_text)
+        smoke_ps1 = (REPO_ROOT / "scripts" / "smoke_windows_installer.ps1").read_text(encoding="utf-8")
+        self.assertIn('Unicorn-Viewer.exe', smoke_ps1)
+        self.assertIn('Unicorn-Viewer.bat', smoke_ps1)
+        self.assertIn('gtec-Unicorn-Studio.exe', smoke_ps1)
+
+        # 3. Standalone Doodle CLI (`gtec-unicorn-doodle --help`) uses gtec-Unicorn Studio branding
+        help_buf = io.StringIO()
+        with contextlib.redirect_stdout(help_buf):
+            with self.assertRaises(SystemExit) as cm:
+                nf_doodle_plugin.parse_args(["--help"])
+        self.assertEqual(cm.exception.code, 0)
+        self.assertIn("gtec-Unicorn Studio", help_buf.getvalue())
+        self.assertNotIn("EEG Viewer", help_buf.getvalue())
 
 
 if __name__ == "__main__":

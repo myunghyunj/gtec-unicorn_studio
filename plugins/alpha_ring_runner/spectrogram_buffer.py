@@ -21,11 +21,14 @@ for _cand in (_HERE.parents[2] / "src", _HERE.parents[2]):
         sys.path.insert(0, str(_cand))
 
 from eeg_nf_dsp import (  # noqa: E402
+    ALPHA_FMAX_HZ,
+    ALPHA_FMIN_HZ,
     FS_HZ,
     POSTERIOR_INDICES,
     TELEMETRY_COUNTER_IDX,
     TELEMETRY_VALIDATION_IDX,
     VALID_CHANNEL_MODES,
+    _is_contiguous_counter,
 )
 from eeg_spectrum import short_time_psd  # noqa: E402
 
@@ -34,19 +37,9 @@ SPEC_HOP_SAMPLES: int = 25        # 100 ms hop -> 10 Hz STFT columns
 SPEC_OVERLAP: float = 0.90        # 1 - (25 / 250)
 SPEC_FMIN_HZ: float = 2.0
 SPEC_FMAX_HZ: float = 25.0
-ALPHA_FMIN_HZ: float = 8.0
-ALPHA_FMAX_HZ: float = 12.0
 DEFAULT_SPAN_S: float = 60.0
 PSD_DB_FLOOR: float = 1e-4        # -40 dB (µV²/Hz) floor
-
-
-def _counter_contiguous(prev_cnt: float, cur_cnt: float) -> bool:
-    p = int(round(prev_cnt))
-    c = int(round(cur_cnt))
-    if c == p + 1:
-        return True
-    # 32-bit or 16-bit hardware counter wraparound
-    return (p == 0xFFFFFFFF and c == 0) or (p == 0xFFFF and c == 0)
+_TRIAL_STALL_SNAP_S: float = 0.25
 
 
 @dataclass(frozen=True)
@@ -87,11 +80,17 @@ class PulseSpectrogramBuffer:
         self._max_samples = int(round(self._span_s * self._fs)) + SPEC_WIN_SAMPLES
         self._oz_buf = np.full(self._max_samples, np.nan, dtype=np.float64)
         self._mean_buf = np.full(self._max_samples, np.nan, dtype=np.float64)
+        self._trial_time_buf = np.full(self._max_samples, np.nan, dtype=np.float64)
         self._total_samples: int = 0
         self._last_counter: Optional[float] = None
         self._dirty_samples: int = 0
         self._cached_live: Optional[SpectrogramSnapshot] = None
         self._frozen_trial: Optional[SpectrogramSnapshot] = None
+        self._trial_active: bool = False
+        self._trial_has_session: bool = False
+        self._trial_start_total_samples: int = 0
+        self._trial_sample_t: float = 0.0
+        self._trial_pushed_samples: int = 0
 
     @property
     def span_s(self) -> float:
@@ -119,6 +118,20 @@ class PulseSpectrogramBuffer:
     def clear_frozen_trial(self) -> None:
         self._frozen_trial = None
 
+    def begin_trial(self) -> None:
+        """Start tracking per-sample active-trial timestamps from `t = 0.0 s`."""
+        self._frozen_trial = None
+        self._trial_time_buf.fill(np.nan)
+        self._trial_active = True
+        self._trial_has_session = True
+        self._trial_start_total_samples = self._total_samples
+        self._trial_sample_t = 0.0
+        self._trial_pushed_samples = 0
+
+    def end_trial(self) -> None:
+        """Stop tagging incoming live frames with active-trial timestamps."""
+        self._trial_active = False
+
     def mark_gap(self) -> None:
         """Insert a single idempotent `NaN` gap seam during `SIGNAL HOLD` without scrolling away clean trial data."""
         self._last_counter = None
@@ -126,33 +139,92 @@ class PulseSpectrogramBuffer:
             return
         if not math.isnan(float(self._oz_buf[-1])):
             nan_row = np.asarray([math.nan], dtype=np.float64)
-            self._append_samples(nan_row, nan_row)
+            self._append_samples(nan_row, nan_row, nan_row)
 
     def reset(self) -> None:
         self._oz_buf.fill(np.nan)
         self._mean_buf.fill(np.nan)
+        self._trial_time_buf.fill(np.nan)
         self._total_samples = 0
         self._last_counter = None
         self._dirty_samples = 0
         self._cached_live = None
         self._frozen_trial = None
+        self._trial_active = False
+        self._trial_has_session = False
+        self._trial_start_total_samples = 0
+        self._trial_sample_t = 0.0
+        self._trial_pushed_samples = 0
 
-    def _append_samples(self, oz_vals: np.ndarray, mean_vals: np.ndarray) -> None:
+    def _append_samples(
+        self,
+        oz_vals: np.ndarray,
+        mean_vals: np.ndarray,
+        trial_t_vals: Optional[np.ndarray] = None,
+    ) -> None:
         n = len(oz_vals)
         if n <= 0:
             return
+        t_vals = (
+            trial_t_vals
+            if (trial_t_vals is not None and len(trial_t_vals) == n)
+            else np.full(n, np.nan, dtype=np.float64)
+        )
         if n >= self._max_samples:
             self._oz_buf[:] = oz_vals[-self._max_samples :]
             self._mean_buf[:] = mean_vals[-self._max_samples :]
+            self._trial_time_buf[:] = t_vals[-self._max_samples :]
         else:
             self._oz_buf[:-n] = self._oz_buf[n:]
             self._oz_buf[-n:] = oz_vals
             self._mean_buf[:-n] = self._mean_buf[n:]
             self._mean_buf[-n:] = mean_vals
+            self._trial_time_buf[:-n] = self._trial_time_buf[n:]
+            self._trial_time_buf[-n:] = t_vals
         self._total_samples += n
         self._dirty_samples += n
 
-    def push_frame(self, eeg_f32: np.ndarray, telemetry_f32: Optional[np.ndarray] = None) -> None:
+    def _build_trial_times_for_valid_rows(
+        self,
+        oz_rows: np.ndarray,
+        trial_elapsed_s: Optional[float],
+    ) -> np.ndarray:
+        n_rows = len(oz_rows)
+        if not self._trial_active or n_rows <= 0:
+            return np.full(n_rows, np.nan, dtype=np.float64)
+        dt = 1.0 / self._fs
+        if (
+            trial_elapsed_s is not None
+            and math.isfinite(float(trial_elapsed_s))
+            and float(trial_elapsed_s) > self._trial_sample_t + _TRIAL_STALL_SNAP_S
+        ):
+            # Active trial wall clock advanced ahead of received EEG samples (pre-hold stall <= 2.0 s):
+            # insert an idempotent NaN seam without clobbering `self._last_counter` for the new frame,
+            # and snap sample timeline to `trial_elapsed_s`.
+            if (
+                self._total_samples > 0
+                and not math.isnan(float(self._oz_buf[-1]))
+                and not math.isnan(float(oz_rows[0]))
+            ):
+                nan_row = np.asarray([math.nan], dtype=np.float64)
+                self._append_samples(nan_row, nan_row, nan_row)
+            self._trial_sample_t = float(trial_elapsed_s)
+
+        t_out = np.full(n_rows, np.nan, dtype=np.float64)
+        for idx in range(n_rows):
+            if math.isfinite(float(oz_rows[idx])):
+                self._trial_sample_t += dt
+                self._trial_pushed_samples += 1
+                t_out[idx] = self._trial_sample_t
+        return t_out
+
+    def push_frame(
+        self,
+        eeg_f32: np.ndarray,
+        telemetry_f32: Optional[np.ndarray] = None,
+        *,
+        trial_elapsed_s: Optional[float] = None,
+    ) -> None:
         """Ingest `(N, 8)` raw EEG + optional `(N, 9)` telemetry, marking dropouts as `NaN` gaps."""
         eeg = np.asarray(eeg_f32, dtype=np.float64)
         if eeg.ndim != 2 or eeg.shape[0] == 0 or eeg.shape[1] < 8:
@@ -163,12 +235,14 @@ class PulseSpectrogramBuffer:
         mean_raw = (eeg[:, i_po7] + eeg[:, i_oz] + eeg[:, i_po8]) / 3.0
 
         if telemetry_f32 is None:
-            self._append_samples(oz_raw, mean_raw)
+            t_arr = self._build_trial_times_for_valid_rows(oz_raw, trial_elapsed_s)
+            self._append_samples(oz_raw, mean_raw, t_arr)
             return
 
         tel = np.asarray(telemetry_f32, dtype=np.float64)
         if tel.ndim != 2 or tel.shape[0] != n or tel.shape[1] <= TELEMETRY_VALIDATION_IDX:
-            self._append_samples(oz_raw, mean_raw)
+            t_arr = self._build_trial_times_for_valid_rows(oz_raw, trial_elapsed_s)
+            self._append_samples(oz_raw, mean_raw, t_arr)
             return
 
         oz_out: list[float] = []
@@ -181,7 +255,7 @@ class PulseSpectrogramBuffer:
                 mean_out.append(math.nan)
                 self._last_counter = None
                 continue
-            if self._last_counter is not None and not _counter_contiguous(self._last_counter, cnt):
+            if self._last_counter is not None and not _is_contiguous_counter(self._last_counter, cnt):
                 # Insert explicit NaN gap marker so STFT never bridges across dropped packets
                 oz_out.append(math.nan)
                 mean_out.append(math.nan)
@@ -189,7 +263,10 @@ class PulseSpectrogramBuffer:
             oz_out.append(float(oz_raw[r]))
             mean_out.append(float(mean_raw[r]))
 
-        self._append_samples(np.asarray(oz_out, dtype=np.float64), np.asarray(mean_out, dtype=np.float64))
+        oz_arr = np.asarray(oz_out, dtype=np.float64)
+        mean_arr = np.asarray(mean_out, dtype=np.float64)
+        t_arr = self._build_trial_times_for_valid_rows(oz_arr, trial_elapsed_s)
+        self._append_samples(oz_arr, mean_arr, t_arr)
 
     def compute_live_snapshot(
         self,
@@ -302,6 +379,13 @@ class PulseSpectrogramBuffer:
         self._cached_live = snap
         return snap
 
+    def _frequency_axes(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+        full_freq = np.fft.rfftfreq(SPEC_WIN_SAMPLES, 1.0 / self._fs)
+        fmask = (full_freq >= SPEC_FMIN_HZ) & (full_freq <= SPEC_FMAX_HZ)
+        alpha_mask = (full_freq >= ALPHA_FMIN_HZ) & (full_freq <= ALPHA_FMAX_HZ)
+        df = float(full_freq[1] - full_freq[0]) if len(full_freq) > 1 else 1.0
+        return full_freq, fmask, np.asarray(full_freq[fmask], dtype=np.float64), alpha_mask, df
+
     def freeze_completed_trial(
         self,
         *,
@@ -309,26 +393,169 @@ class PulseSpectrogramBuffer:
         boost_intervals: tuple[tuple[float, float], ...],
         label: str,
     ) -> SpectrogramSnapshot:
-        """Freeze the just-completed trial's spectrogram mapped onto `[0 .. duration_s]`."""
-        dur = max(4.0, min(self._span_s, float(duration_s)))
-        live = self.compute_live_snapshot(
-            window_s=dur,
-            boost_intervals=boost_intervals,
-            elapsed_trial_s=dur,
-            force=True,
-        )
-        # Shift live times `[-dur .. 0]` -> `[0 .. dur]` so boost intervals `[t0, t1]` align directly
-        shifted_times = live.times_s + dur if len(live.times_s) else live.times_s
+        """Freeze the just-completed trial's spectrogram mapped 1:1 onto `[0 .. duration_s]`."""
+        self._trial_active = False
+        raw_dur = float(duration_s) if math.isfinite(float(duration_s)) else self._span_s
+        dur = min(self._span_s, max(1.0 / self._fs, raw_dur))
         clamped_boosts = tuple(
             (max(0.0, min(dur, float(a))), max(0.0, min(dur, float(b))))
             for a, b in boost_intervals
             if float(b) > float(a)
         )
+        _full_f, fmask_default, freqs_crop, _alpha_m, _df = self._frequency_axes()
+        src_buf = self._oz_buf if self._channel_mode == "oz" else self._mean_buf
+
+        if self._trial_has_session:
+            self._trial_has_session = False
+            finite_trial_idx = np.flatnonzero(np.isfinite(self._trial_time_buf))
+            if len(finite_trial_idx) == 0:
+                frozen = SpectrogramSnapshot(
+                    times_s=np.empty(0, dtype=np.float64),
+                    freqs_hz=freqs_crop,
+                    psd_db=np.empty((0, len(freqs_crop)), dtype=np.float64),
+                    alpha_band_uv2=np.empty(0, dtype=np.float64),
+                    boost_intervals=clamped_boosts,
+                    span_s=dur,
+                    channel_mode=self._channel_mode,
+                    is_trial_frozen=True,
+                    label=label,
+                )
+                self._frozen_trial = frozen
+                return frozen
+
+            first_t_idx = int(finite_trial_idx[0])
+            last_t_idx = int(finite_trial_idx[-1])
+            buf_avail_start = max(0, self._max_samples - self._total_samples)
+            slice_start = max(buf_avail_start, first_t_idx - (SPEC_WIN_SAMPLES - 1))
+            slice_end = last_t_idx + 1
+            samples = src_buf[slice_start:slice_end]
+            t_slice = self._trial_time_buf[slice_start:slice_end]
+
+            if len(samples) < SPEC_WIN_SAMPLES:
+                frozen = SpectrogramSnapshot(
+                    times_s=np.empty(0, dtype=np.float64),
+                    freqs_hz=freqs_crop,
+                    psd_db=np.empty((0, len(freqs_crop)), dtype=np.float64),
+                    alpha_band_uv2=np.empty(0, dtype=np.float64),
+                    boost_intervals=clamped_boosts,
+                    span_s=dur,
+                    channel_mode=self._channel_mode,
+                    is_trial_frozen=True,
+                    label=label,
+                )
+                self._frozen_trial = frozen
+                return frozen
+
+            hop = max(1, round(SPEC_WIN_SAMPLES * (1.0 - SPEC_OVERLAP)))
+            size = len(samples)
+            skip = (size - SPEC_WIN_SAMPLES) % hop
+            _centers_rel, freq, density, _hop_s = short_time_psd(
+                samples,
+                SPEC_WIN_SAMPLES,
+                self._fs,
+                last_sample=None,
+                overlap=SPEC_OVERLAP,
+            )
+            fmask = (freq >= SPEC_FMIN_HZ) & (freq <= SPEC_FMAX_HZ)
+            freqs_out = np.asarray(freq[fmask], dtype=np.float64)
+            alpha_mask = (freq >= ALPHA_FMIN_HZ) & (freq <= ALPHA_FMAX_HZ)
+            df = float(freq[1] - freq[0]) if len(freq) > 1 else 1.0
+            half_win_s = 0.5 * (SPEC_WIN_SAMPLES - 1) / self._fs
+
+            n_frames = len(_centers_rel)
+            end_indices = skip + np.arange(n_frames) * hop + (SPEC_WIN_SAMPLES - 1)
+            end_t = t_slice[end_indices]
+            trial_centers = end_t - half_win_s
+            keep = np.isfinite(trial_centers) & (trial_centers >= -1e-6) & (trial_centers <= dur + 1e-6)
+
+            if not np.any(keep):
+                psd_db = np.empty((0, len(freqs_out)), dtype=np.float64)
+                alpha_env = np.empty(0, dtype=np.float64)
+                times_out = np.empty(0, dtype=np.float64)
+            else:
+                times_out = np.clip(np.asarray(trial_centers[keep], dtype=np.float64), 0.0, dur)
+                dens_crop = density[keep][:, fmask]
+                valid_rows = np.isfinite(dens_crop).all(axis=1)
+                psd_db = np.full(dens_crop.shape, np.nan, dtype=np.float64)
+                if np.any(valid_rows):
+                    psd_db[valid_rows] = 10.0 * np.log10(np.maximum(dens_crop[valid_rows], PSD_DB_FLOOR))
+                alpha_slice = density[keep][:, alpha_mask]
+                alpha_env = np.where(
+                    np.isfinite(alpha_slice).all(axis=1),
+                    np.sum(np.where(np.isfinite(alpha_slice), alpha_slice, 0.0), axis=1) * df,
+                    np.nan,
+                )
+
+            frozen = SpectrogramSnapshot(
+                times_s=times_out,
+                freqs_hz=freqs_out,
+                psd_db=psd_db,
+                alpha_band_uv2=alpha_env,
+                boost_intervals=clamped_boosts,
+                span_s=dur,
+                channel_mode=self._channel_mode,
+                is_trial_frozen=True,
+                label=label,
+            )
+            self._frozen_trial = frozen
+            return frozen
+
+        # Direct standalone buffer freeze (without `begin_trial()`): use exact `dur` without 4.0 s floor
+        need_samples = min(self._max_samples, int(round(dur * self._fs)) + SPEC_WIN_SAMPLES)
+        avail = min(need_samples, self._total_samples)
+        if avail < SPEC_WIN_SAMPLES:
+            frozen = SpectrogramSnapshot(
+                times_s=np.empty(0, dtype=np.float64),
+                freqs_hz=freqs_crop,
+                psd_db=np.empty((0, len(freqs_crop)), dtype=np.float64),
+                alpha_band_uv2=np.empty(0, dtype=np.float64),
+                boost_intervals=clamped_boosts,
+                span_s=dur,
+                channel_mode=self._channel_mode,
+                is_trial_frozen=True,
+                label=label,
+            )
+            self._frozen_trial = frozen
+            return frozen
+
+        samples = src_buf[-avail:]
+        last_idx = max(0, self._total_samples - 1)
+        centers_s, freq, density, _hop_s = short_time_psd(
+            samples,
+            SPEC_WIN_SAMPLES,
+            self._fs,
+            last_sample=last_idx,
+            overlap=SPEC_OVERLAP,
+        )
+        fmask = (freq >= SPEC_FMIN_HZ) & (freq <= SPEC_FMAX_HZ)
+        freqs_out = np.asarray(freq[fmask], dtype=np.float64)
+        alpha_mask = (freq >= ALPHA_FMIN_HZ) & (freq <= ALPHA_FMAX_HZ)
+        df = float(freq[1] - freq[0]) if len(freq) > 1 else 1.0
+
+        if len(centers_s) == 0:
+            times_out = np.empty(0, dtype=np.float64)
+            psd_db = np.empty((0, len(freqs_out)), dtype=np.float64)
+            alpha_env = np.empty(0, dtype=np.float64)
+        else:
+            tmask = centers_s >= -dur - 1e-9
+            times_out = np.clip(np.asarray(centers_s[tmask], dtype=np.float64) + dur, 0.0, dur)
+            dens_crop = density[tmask][:, fmask]
+            valid_rows = np.isfinite(dens_crop).all(axis=1)
+            psd_db = np.full(dens_crop.shape, np.nan, dtype=np.float64)
+            if np.any(valid_rows):
+                psd_db[valid_rows] = 10.0 * np.log10(np.maximum(dens_crop[valid_rows], PSD_DB_FLOOR))
+            alpha_slice = density[tmask][:, alpha_mask]
+            alpha_env = np.where(
+                np.isfinite(alpha_slice).all(axis=1),
+                np.sum(np.where(np.isfinite(alpha_slice), alpha_slice, 0.0), axis=1) * df,
+                np.nan,
+            )
+
         frozen = SpectrogramSnapshot(
-            times_s=shifted_times,
-            freqs_hz=live.freqs_hz,
-            psd_db=live.psd_db.copy(),
-            alpha_band_uv2=live.alpha_band_uv2.copy(),
+            times_s=times_out,
+            freqs_hz=freqs_out,
+            psd_db=psd_db,
+            alpha_band_uv2=alpha_env,
             boost_intervals=clamped_boosts,
             span_s=dur,
             channel_mode=self._channel_mode,

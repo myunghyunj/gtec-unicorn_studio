@@ -1,6 +1,6 @@
 #include <winver.h>
 
-1 ICON "UnicornViewer.ico"
+1 ICON "UnicornStudio.ico"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION     1,2,0,0
@@ -15,13 +15,13 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName",      "Unicorn Viewer Contributors"
-            VALUE "FileDescription",  "Unicorn Hybrid Black EEG Viewer Launcher"
+            VALUE "CompanyName",      "gtec-Unicorn Studio Contributors"
+            VALUE "FileDescription",  "g.tec Unicorn Hybrid Black EEG Studio Launcher"
             VALUE "FileVersion",      "1.2.0.0"
-            VALUE "InternalName",     "Unicorn-Viewer"
+            VALUE "InternalName",     "gtec-Unicorn-Studio"
             VALUE "LegalCopyright",   "Copyright (c) 2026 myungyhun (MIT License)"
-            VALUE "OriginalFilename", "Unicorn-Viewer.exe"
-            VALUE "ProductName",      "Unicorn Viewer"
+            VALUE "OriginalFilename", "gtec-Unicorn-Studio.exe"
+            VALUE "ProductName",      "gtec-Unicorn Studio"
             VALUE "ProductVersion",   "1.2.0"
         END
     END

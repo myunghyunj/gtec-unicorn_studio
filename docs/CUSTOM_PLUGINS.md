@@ -1,6 +1,6 @@
-# Custom Plugins & Templates for Unicorn EEG Viewer
+# Custom Plugins & Templates for gtec-Unicorn Studio
 
-Because the g.tec Unicorn Hybrid Black allows **only one Bluetooth RFCOMM connection at a time**, custom BCI paradigms, electrode contact calibrators, and neurofeedback apps run **in-process** inside `Unicorn-Viewer` via `eeg_plugin_sdk.py`.
+Because the g.tec Unicorn Hybrid Black allows **only one Bluetooth RFCOMM connection at a time**, custom BCI paradigms, electrode contact calibrators, and neurofeedback apps run **in-process** inside **gtec-Unicorn Studio** via `eeg_plugin_sdk.py`.
 
 Drop a single `.py` file into `plugins/` (or open it via **Plugins → Load Plugin (.py)…** `⌘⇧P` / `Ctrl+Shift+P`), and it automatically gets:
 - A top-bar segment button (`Map | Traces | Posterior | <YourLabel>`)
@@ -18,7 +18,7 @@ Drop a single `.py` file into `plugins/` (or open it via **Plugins → Load Plug
 If you use an AI coding assistant, provide the specification below alongside your experiment requirements:
 
 ```text
-Write a single-file Python plugin (`plugins/<my_plugin>.py`) for the Unicorn Hybrid Black EEG Viewer using `PySide6` and `eeg_plugin_sdk`.
+Write a single-file Python plugin (`plugins/<my_plugin>.py`) for gtec-Unicorn Studio (g.tec Unicorn Hybrid Black) using `PySide6` and `eeg_plugin_sdk`.
 
 Hardware & Stream Contract (250.0 Hz):
 - `eeg_f32`: read-only float32 ndarray of shape `(N, 8)` in µV.

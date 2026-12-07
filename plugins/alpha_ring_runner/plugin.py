@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import copy
 import os
 from pathlib import Path
 import sys
 import threading
 import time
-from typing import Any, Callable, Optional
-import weakref
+from typing import Any, Optional
 
 _HERE = Path(__file__).resolve()
 for _cand in (_HERE.parents[2] / "src", _HERE.parents[2]):
@@ -29,13 +27,11 @@ from eeg_plugin_sdk import (  # noqa: E402
     BaseViewerPlugin,
     PluginContext,
     RawStreamSubscription,
+    RecordingEnricherSubscription,
     enrich_gteg_manifest_key,
 )
 
-if __package__:
-    from .workspace import AlphaRingRunnerWorkspace
-else:
-    from workspace import AlphaRingRunnerWorkspace  # type: ignore[no-redef]
+from .workspace import AlphaRingRunnerWorkspace  # noqa: E402
 
 PLUGIN_MANIFEST: dict[str, Any] = {
     "id": "alpha_ring_runner",
@@ -53,75 +49,18 @@ PLUGIN_MANIFEST: dict[str, Any] = {
 }
 
 
-def _make_runner_unmount_enricher(
-    rec_ctrl: Any,
-    payload: dict[str, Any],
-    events: list[dict[str, Any]],
-) -> Callable[[Optional[Path]], Optional[Path]]:
-    """Thread-safe one-shot enricher surviving plugin unload during active recording/save."""
-    payload_copy = copy.deepcopy(payload)
-    events_copy = copy.deepcopy(events)
-    rc_ref = weakref.ref(rec_ctrl) if rec_ctrl is not None else None
-    lock = threading.Lock()
-    done = [False]
-
-    def _cleanup() -> None:
-        rc = rc_ref() if rc_ref is not None else None
-        if rc is None:
-            return
-        unreg = getattr(rc, "unregister_post_save_enricher", None)
-        if callable(unreg):
-            try:
-                unreg(_run_once)
-            except Exception:
-                pass
-        for sig_name, slot in (("recordingStarted", _cancel), ("settled", _on_settled)):
-            if hasattr(rc, sig_name):
-                try:
-                    getattr(rc, sig_name).disconnect(slot)
-                except Exception:
-                    pass
-
-    def _cancel(*_args: Any) -> None:
-        with lock:
-            done[0] = True
-        _cleanup()
-
-    def _on_settled(ok: bool) -> None:
-        rc = rc_ref() if rc_ref is not None else None
-        rec = getattr(rc, "recorder", None) if rc is not None else None
-        still_pending = bool(rec is not None and getattr(rec, "pending", False))
-        if bool(ok) or not still_pending:
-            _cancel()
-
-    def _run_once(saved_path: Optional[Path]) -> Optional[Path]:
-        with lock:
-            if done[0]:
-                return saved_path
-            done[0] = True
-        _cleanup()
-        if saved_path is None or not Path(saved_path).is_file():
-            return saved_path
-        return enrich_gteg_manifest_key(
-            Path(saved_path),
-            "alpha_ring_runner",
-            payload_copy,
-            events=events_copy or None,
-        )
-
-    if rec_ctrl is not None and callable(getattr(rec_ctrl, "register_post_save_enricher", None)):
-        rec_ctrl.register_post_save_enricher(_run_once)
-        if hasattr(rec_ctrl, "recordingStarted"):
-            try:
-                rec_ctrl.recordingStarted.connect(_cancel)
-            except Exception:
-                pass
-        if hasattr(rec_ctrl, "settled"):
-            try:
-                rec_ctrl.settled.connect(_on_settled)
-            except Exception:
-                pass
-    return _run_once
+def _enrich_runner_snapshot(
+    saved_path: Path,
+    snapshot: tuple[dict[str, Any], list[dict[str, Any]]],
+) -> Path:
+    """Pure worker-safe `.gteg` manifest & event writer holding zero Qt widget references."""
+    payload, events = snapshot
+    return enrich_gteg_manifest_key(
+        saved_path,
+        "alpha_ring_runner",
+        payload,
+        events=events or None,
+    )
 
 
 class AlphaRingRunnerPlugin(BaseViewerPlugin):
@@ -147,11 +86,10 @@ class AlphaRingRunnerPlugin(BaseViewerPlugin):
         self._frame_size = max(1, int(frame_size))
         self.workspace: Optional[AlphaRingRunnerWorkspace] = None
         self.raw_sub: Optional[RawStreamSubscription] = None
+        self._enrich_sub: Optional[RecordingEnricherSubscription] = None
         self._fold_action: Optional[QAction] = None
-        self._pages_connected: bool = False
-        self._enrich_lock = threading.Lock()
-        self._unmount_enrich_runner: Optional[Callable[[Optional[Path]], Optional[Path]]] = None
-        self._last_enriched_worker_id: Optional[int] = None
+        self._next_participant_action: Optional[QAction] = None
+        self._drain_lock = threading.RLock()
 
     def create_widget(self, ctx: PluginContext) -> QWidget:
         ws = AlphaRingRunnerWorkspace(
@@ -161,143 +99,169 @@ class AlphaRingRunnerPlugin(BaseViewerPlugin):
             boost_mode=self._boost_mode,
         )
         ws.sidePanelsFoldedChanged.connect(self._on_workspace_fold_changed)
+        ws.replayActiveChanged.connect(self._on_workspace_replay_changed)
         self.workspace = ws
         return ws
 
+    def _tag_raw_frame(
+        self,
+        _eeg: Any,
+        _tel: Any,
+        _arrived: float,
+        _rec_idx: Optional[int],
+    ) -> tuple[bool, Optional[int]]:
+        buf = self.buffer
+        ws = self.workspace
+        is_rep = ws._is_host_in_replay(buf) if ws is not None else bool(getattr(buf, "is_replay", False))
+        gen = getattr(buf, "source_generation", None) if buf is not None else None
+        return (is_rep, gen)
+
     def on_mount(self, ctx: PluginContext) -> None:
-        with self._enrich_lock:
-            self._unmount_enrich_runner = None
-            self._last_enriched_worker_id = None
-        self.raw_sub = self.subscribe_raw_stream(frame_size=self._frame_size)
-        self.subscribe_recording_enricher(
-            self._enrich_saved_gteg,
+        if self.workspace is not None:
+            self.workspace._source_generation = getattr(self.buffer, "source_generation", None)
+        self.raw_sub = self.subscribe_raw_stream(
+            frame_size=self._frame_size,
+            tag_fn=self._tag_raw_frame,
+        )
+        self._enrich_sub = self.subscribe_recording_enricher(
             on_started=self._on_recording_started,
+            on_sealed=self._on_recording_sealed,
+            on_settled=self._on_recording_settled,
+            snapshot_provider=self._capture_recording_snapshot,
+            snapshot_enricher=_enrich_runner_snapshot,
         )
         recorder = getattr(self.buffer, "recorder", None) if self.buffer is not None else None
         if recorder is not None and bool(getattr(recorder, "recording", False)) and self.workspace is not None:
-            self.workspace.on_recording_started(Path(), time.monotonic())
-        pages = getattr(ctx.viewer, "pages", None)
-        if pages is not None and hasattr(pages, "currentChanged"):
-            try:
-                pages.currentChanged.connect(self._on_viewer_page_changed)
-                self._pages_connected = True
-            except Exception:
-                self._pages_connected = False
+            cur_samples = int(getattr(recorder, "sample_count", 0) or 0)
+            rec_path = getattr(recorder, "path", None) or Path()
+            t0_now = getattr(recorder, "start_monotonic", None)
+            self.workspace.on_recording_started(
+                Path(rec_path),
+                float(t0_now) if t0_now is not None else time.monotonic(),
+                initial_sample_index=cur_samples,
+            )
+        if self.workspace is not None and self.workspace.side_panels_folded:
+            self.workspace._sync_host_inspector_fold_state()
         self.create_timer(16, self._on_tick, start=True)
-
-    def _on_viewer_page_changed(self, _index: int = 0) -> None:
-        if self.workspace is not None:
-            self.workspace.on_host_page_changed()
 
     def _on_workspace_fold_changed(self, folded: bool) -> None:
         if self._fold_action is not None:
             with QSignalBlocker(self._fold_action):
                 self._fold_action.setChecked(bool(folded))
 
+    def _on_workspace_replay_changed(self, replay_active: bool) -> None:
+        if self._next_participant_action is not None:
+            self._next_participant_action.setEnabled(not bool(replay_active))
+
     def activate_page(self) -> None:
         super().activate_page()
         if self.workspace is not None:
-            self.workspace._sync_host_inspector_fold_state()
             self.workspace.runner_widget.setFocus()
 
-    def _drain_stream_now(self) -> None:
-        if self.raw_sub is None or self.workspace is None:
-            return
-        items = self.raw_sub.drain()
-        if items or self.workspace.replay_active != self.workspace._is_host_in_replay(self.buffer):
-            self.workspace.process_raw_frames(items, buffer=self.buffer)
+    def _drain_stream_now(self, *, sync_ui: bool = True, seal_recording: bool = False) -> None:
+        with self._drain_lock:
+            raw_sub = self.raw_sub
+            ws = self.workspace
+            buf = self.buffer
+            if raw_sub is None or ws is None:
+                return
+            items = raw_sub.drain()
+            cur_gen = getattr(buf, "source_generation", None) if buf is not None else None
+            gen_changed = (
+                ws.replay_active
+                and cur_gen is not None
+                and ws._replay_source_generation != cur_gen
+            )
+            if (
+                items
+                or seal_recording
+                or ws.replay_active != ws._is_host_in_replay(buf)
+                or gen_changed
+            ):
+                ws.process_raw_frames(
+                    items,
+                    buffer=buf,
+                    sync_ui=sync_ui,
+                    seal_recording=seal_recording,
+                )
 
     def _on_tick(self) -> None:
         if self.workspace is None:
             return
-        self._drain_stream_now()
+        self._drain_stream_now(sync_ui=True)
         self.workspace.step_ui(buffer=self.buffer)
 
     def _on_recording_started(self, path: Path, start_mono_s: float) -> None:
-        with self._enrich_lock:
-            self._unmount_enrich_runner = None
-            self._last_enriched_worker_id = None
-        if self.workspace is not None:
-            self.workspace.on_recording_started(path, start_mono_s)
+        with self._drain_lock:
+            ws = self.workspace
+            if ws is None:
+                return
+            raw_sub = self.raw_sub
+            buf = self.buffer
+            items = raw_sub.drain() if raw_sub is not None else []
+            pre_items = [it for it in items if len(it) >= 4 and it[3] is None]
+            rec_items = [it for it in items if not (len(it) >= 4 and it[3] is None)]
+            if pre_items:
+                ws.process_raw_frames(pre_items, buffer=buf, sync_ui=True)
+            ws.on_recording_started(path, start_mono_s, initial_sample_index=0)
+            if rec_items:
+                ws.process_raw_frames(rec_items, buffer=buf, sync_ui=True)
 
-    def _enrich_saved_gteg(self, saved_path: Path) -> Path:
-        with self._enrich_lock:
-            runner = self._unmount_enrich_runner
-        if runner is not None:
-            out = runner(saved_path)
-            return Path(out) if out is not None else saved_path
-        self._drain_stream_now()
+    def _on_recording_sealed(self, _reason: str = "") -> None:
+        # Runs synchronously on the Qt main thread right after `recorder.seal()` and before `_SaveRecording` starts.
+        flush_fn = getattr(self.buffer, "flush_raw_listeners", None) if self.buffer is not None else None
+        if callable(flush_fn):
+            try:
+                flush_fn(timeout=2.0)
+            except TypeError:
+                try:
+                    flush_fn()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        with self._drain_lock:
+            self._drain_stream_now(sync_ui=True, seal_recording=True)
+            if self.workspace is not None:
+                self.workspace.seal_recording_enrichment_snapshot()
+
+    def _on_recording_settled(self, ok: bool) -> None:
         ws = self.workspace
         if ws is None:
-            return saved_path
-        rec_ctrl = getattr(self.viewer, "recording", None) if self.viewer is not None else None
-        cur_worker = getattr(rec_ctrl, "worker", None) if rec_ctrl is not None else None
-        payload, events = ws.capture_recording_enrichment_snapshot()
-        with self._enrich_lock:
-            if cur_worker is not None:
-                self._last_enriched_worker_id = id(cur_worker)
-        return enrich_gteg_manifest_key(
-            saved_path,
-            "alpha_ring_runner",
-            payload,
-            events=events or None,
-        )
+            return
+        recorder = getattr(self.buffer, "recorder", None) if self.buffer is not None else None
+        still_pending = bool(recorder is not None and getattr(recorder, "pending", False))
+        if bool(ok) or not still_pending:
+            ws.clear_sealed_recording_snapshot()
+
+    def _capture_recording_snapshot(self) -> Optional[tuple[dict[str, Any], list[dict[str, Any]]]]:
+        # Thread-safe pure-DSP drain (`sync_ui=False`: zero Qt widget mutations on `_SaveRecording`)
+        with self._drain_lock:
+            ws = self.workspace
+            if ws is None:
+                return None
+            self._drain_stream_now(sync_ui=False, seal_recording=True)
+            if not ws.has_pending_recording_snapshot():
+                return None
+            return ws.capture_recording_enrichment_snapshot()
 
     def on_connection_failed(self, message: str) -> None:
-        self._drain_stream_now()
+        self._drain_stream_now(sync_ui=True)
         if self.workspace is not None and not self.workspace.replay_active:
             self.workspace.on_connection_failed(message)
 
     def on_unmount(self) -> None:
-        if self._pages_connected and self.viewer is not None:
-            pages = getattr(self.viewer, "pages", None)
-            if pages is not None and hasattr(pages, "currentChanged"):
-                try:
-                    pages.currentChanged.disconnect(self._on_viewer_page_changed)
-                except Exception:
-                    pass
-        self._pages_connected = False
-
         if self.workspace is not None:
             self.workspace.restore_host_inspector_if_needed()
-
-        # Preserve `.gteg` manifest enrichment if unloaded during active recording or in-flight save
-        rec_ctrl = getattr(self.viewer, "recording", None) if self.viewer is not None else None
-        recorder = getattr(self.buffer, "recorder", None) if self.buffer is not None else None
-        save_inflight = bool(rec_ctrl is not None and getattr(rec_ctrl, "worker", None) is not None)
-        rec_pending = bool(
-            recorder is not None
-            and (getattr(recorder, "recording", False) or getattr(recorder, "pending", False))
-        )
-        if (save_inflight or rec_pending) and self.buffer is not None:
-            flush_fn = getattr(self.buffer, "flush_raw_listeners", None)
-            if callable(flush_fn):
-                try:
-                    flush_fn(timeout=2.0)
-                except TypeError:
-                    try:
-                        flush_fn()
-                    except Exception:
-                        pass
-                except Exception:
-                    pass
-        cur_worker = getattr(rec_ctrl, "worker", None) if rec_ctrl is not None else None
-        if (save_inflight or rec_pending) and self.workspace is not None and rec_ctrl is not None:
-            self._drain_stream_now()
-            with self._enrich_lock:
-                already_enriched = bool(
-                    cur_worker is not None and self._last_enriched_worker_id == id(cur_worker)
-                )
-            if not already_enriched:
-                payload, events = self.workspace.capture_recording_enrichment_snapshot()
-                runner = _make_runner_unmount_enricher(rec_ctrl, payload, events)
-                if save_inflight:
-                    with self._enrich_lock:
-                        self._unmount_enrich_runner = runner
-
+        if self._enrich_sub is not None:
+            self._enrich_sub.detach()
+            self._enrich_sub = None
+        if self.raw_sub is not None:
+            self.raw_sub.detach()
+            self.raw_sub = None
         self._fold_action = None
+        self._next_participant_action = None
         self.workspace = None
-        self.raw_sub = None
 
     def plugin_menu_actions(self, window: Any) -> list[QAction]:
         fold_act = QAction("Fold Side Panels", window)
@@ -311,11 +275,13 @@ class AlphaRingRunnerPlugin(BaseViewerPlugin):
         self._fold_action = fold_act
 
         next_p_act = QAction("Add & Select Next Participant", window)
+        next_p_act.setEnabled(bool(self.workspace is not None and not self.workspace.replay_active))
         next_p_act.triggered.connect(
             lambda _c=False: self.workspace.select_next_new_participant()
             if self.workspace is not None
             else None
         )
+        self._next_participant_action = next_p_act
 
         csv_act = QAction("Export Group Comparison (.csv)…", window)
         csv_act.triggered.connect(

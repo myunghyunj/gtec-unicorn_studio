@@ -19,7 +19,7 @@ if [[ "$BUNDLED" == 1 ]]; then
   # installer, Homebrew and uv locations even on its minimal PATH.
   export PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin"
   export PYTHONDONTWRITEBYTECODE=1
-  support="$HOME/Library/Application Support/Unicorn Viewer"
+  support="$HOME/Library/Application Support/gtec-Unicorn Studio"
   env_root="$support/environments/$REQ_SHA"
   umask 077
   mkdir -p "$env_root"
@@ -51,10 +51,10 @@ is_ready() {
 }
 
 if ! is_ready; then
-  echo "=== Unicorn Viewer — macOS dependency setup ($(date)) ==="
+  echo "=== gtec-Unicorn Studio — macOS dependency setup ($(date)) ==="
   echo "Installing dependencies from PyPI. gpype and gtec-unicorn use g.tec's Non-Commercial License (GNCL)."
   if [[ "$BUNDLED" == 1 ]]; then
-    /usr/bin/osascript -e 'display notification "Installing dependencies. The viewer will open when setup finishes." with title "Unicorn Viewer"' || true
+    /usr/bin/osascript -e 'display notification "Installing dependencies. The studio will open when setup finishes." with title "gtec-Unicorn Studio"' || true
   fi
   rm -f "$STAMP_FILE"
   if command -v uv >/dev/null 2>&1; then
@@ -75,7 +75,7 @@ if ! is_ready; then
         fi
       done
       if [[ -z "$base_python" ]]; then
-        echo "Install uv or Python 3.12, then reopen Unicorn Viewer." >&2
+        echo "Install uv or Python 3.12, then reopen gtec-Unicorn Studio." >&2
         exit 1
       fi
       "$base_python" -m venv "$VENV_DIR"
@@ -97,8 +97,8 @@ if [[ "${UNICORN_SETUP_NO_LAUNCH:-0}" == "1" ]]; then
   exit 0
 fi
 
-echo "Launching Unicorn Viewer..."
+echo "Launching gtec-Unicorn Studio..."
 if [[ $# -gt 0 ]]; then
   exec "$PY_EXE" "$ROOT_DIR/view_eeg.py" "$@"
 fi
-open "$ROOT_DIR/Unicorn-Viewer.app" || exec "$PY_EXE" "$ROOT_DIR/view_eeg.py"
+open "$ROOT_DIR/gtec-Unicorn-Studio.app" || exec "$PY_EXE" "$ROOT_DIR/view_eeg.py"

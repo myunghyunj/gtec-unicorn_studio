@@ -10,7 +10,6 @@ Combines:
 from __future__ import annotations
 
 import copy
-import math
 import os
 from pathlib import Path
 import sys
@@ -37,7 +36,6 @@ from PySide6.QtWidgets import (  # noqa: E402
     QCheckBox,
     QComboBox,
     QFileDialog,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -57,40 +55,22 @@ from eeg_nf_dsp import (  # noqa: E402
 from eeg_plugin_sdk import release_host_inspector_fold, sync_host_inspector_fold  # noqa: E402
 from eeg_typography import apply_viewer_font, mono_font, ui_font  # noqa: E402
 
-if __package__:
-    from .canvas_widgets import (
-        ConcentricRingWidget,
-        PairedComparisonChartWidget,
-        PulseSpectrogramWidget,
-        REPLAY_BADGE_TEXT,
-        RunnerTrackWidget,
-    )
-    from .engine import (
-        AlphaRingRunnerEngine,
-        DualAnchorCalibrator,
-        RingCalibrationResult,
-        VALID_BOOST_MODES,
-        VALID_CONDITIONS,
-    )
-    from .experiment_store import ExperimentStore
-    from .spectrogram_buffer import PulseSpectrogramBuffer
-else:
-    from canvas_widgets import (  # type: ignore[no-redef]
-        ConcentricRingWidget,
-        PairedComparisonChartWidget,
-        PulseSpectrogramWidget,
-        REPLAY_BADGE_TEXT,
-        RunnerTrackWidget,
-    )
-    from engine import (  # type: ignore[no-redef]
-        AlphaRingRunnerEngine,
-        DualAnchorCalibrator,
-        RingCalibrationResult,
-        VALID_BOOST_MODES,
-        VALID_CONDITIONS,
-    )
-    from experiment_store import ExperimentStore  # type: ignore[no-redef]
-    from spectrogram_buffer import PulseSpectrogramBuffer  # type: ignore[no-redef]
+from .canvas_widgets import (  # noqa: E402
+    ConcentricRingWidget,
+    PairedComparisonChartWidget,
+    PulseSpectrogramWidget,
+    REPLAY_BADGE_TEXT,
+    RunnerTrackWidget,
+)
+from .engine import (  # noqa: E402
+    AlphaRingRunnerEngine,
+    DualAnchorCalibrator,
+    RingCalibrationResult,
+    VALID_BOOST_MODES,
+    VALID_CONDITIONS,
+)
+from .experiment_store import ExperimentStore  # noqa: E402
+from .spectrogram_buffer import PulseSpectrogramBuffer  # noqa: E402
 
 _STREAM_STALL_TIMEOUT_S: float = 2.0
 
@@ -212,6 +192,7 @@ class AlphaRingRunnerWorkspace(QWidget):
     """Complete Qt page for Alpha Ring Runner neurofeedback & paired group comparison."""
 
     sidePanelsFoldedChanged = Signal(bool)
+    replayActiveChanged = Signal(bool)
 
     def __init__(
         self,
@@ -242,6 +223,8 @@ class AlphaRingRunnerWorkspace(QWidget):
 
         # Separate replay-only DSP buffers so host `.gteg` replay never pollutes live trials
         self._replay_active: bool = False
+        self._source_generation: Optional[int] = None
+        self._replay_source_generation: Optional[int] = None
         self._replay_tracker = PosteriorAlphaTracker(channel_mode=channel_mode)
         self._replay_spectrogram = PulseSpectrogramBuffer(span_s=60.0, channel_mode=channel_mode)
         self._replay_engine = AlphaRingRunnerEngine(channel_mode=channel_mode, boost_mode=boost_mode)
@@ -252,6 +235,15 @@ class AlphaRingRunnerWorkspace(QWidget):
         self._latest_rec_sample_idx: Optional[int] = None
         self._recorded_events: list[dict[str, Any]] = []
         self._recording_active: bool = False
+        self._sealed_recording_snapshot: Optional[tuple[dict[str, Any], list[dict[str, Any]]]] = None
+        self._rec_base_estimates: int = 0
+        self._rec_base_bt_resets: int = 0
+        self._rec_accum_estimates: int = 0
+        self._rec_accum_bt_resets: int = 0
+        self._shown_cal_stage: str = "idle"
+        self._pending_cal_ui_result: Optional[RingCalibrationResult] = None
+        self._pending_ui_sync: bool = False
+        self._pending_status_note: Optional[str] = None
 
         self._build_ui()
         self.set_light(bool(getattr(viewer, "light", False)) if viewer is not None else False)
@@ -395,10 +387,19 @@ class AlphaRingRunnerWorkspace(QWidget):
         cal_row.addWidget(self.calibrate_quick_button, 2)
         c1.addLayout(cal_row)
 
+        anchors_row = QHBoxLayout()
+        anchors_row.setSpacing(6)
         self.anchors_label = QLabel("Low 4.0 µV² · Ring [5.6–10.5] · High 12.0 µV²")
         self.anchors_label.setProperty("role", "secondary")
         self.anchors_label.setFont(mono_font(10))
-        c1.addWidget(self.anchors_label)
+        self.anchors_label.setWordWrap(True)
+        anchors_row.addWidget(self.anchors_label, 1)
+        self.reset_cal_button = QPushButton("Reset")
+        self.reset_cal_button.setFont(ui_font(10))
+        self.reset_cal_button.setToolTip("Reset active participant calibration anchors to defaults")
+        self.reset_cal_button.clicked.connect(self.reset_participant_calibration)
+        anchors_row.addWidget(self.reset_cal_button)
+        c1.addLayout(anchors_row)
         side_lay.addWidget(self.setup_card)
 
         # Card 2: 1-Minute Condition Runs (Warmup / Without Aid / With Aid)
@@ -502,6 +503,7 @@ class AlphaRingRunnerWorkspace(QWidget):
             self.boost_mode_combo,
             self.calibrate_dual_button,
             self.calibrate_quick_button,
+            self.reset_cal_button,
             self.warmup_button,
             self.stop_trial_button,
             self.without_aid_button,
@@ -514,6 +516,7 @@ class AlphaRingRunnerWorkspace(QWidget):
         ):
             ctrl.installEventFilter(self)
 
+        self._sync_cal_buttons()
         self._update_anchors_readout()
         self._apply_signal_pill("warmup", "WARMUP")
 
@@ -557,7 +560,8 @@ class AlphaRingRunnerWorkspace(QWidget):
     def _apply_signal_pill(self, kind: str, text: str) -> None:
         t = material_tokens(self._light)
         if kind == "replay":
-            bg, fg = "#6D28D9", "#F5F3FF"
+            bg = t.get("replayFill", "#ebe4fb" if self._light else "#332158")
+            fg = t.get("replayInk", "#5b21b6" if self._light else "#ddd6fe")
         elif kind == "ok":
             bg = t.get("onlineFill", "#dceee2" if self._light else "#203a2b")
             fg = t.get("onlineInk", "#245c3c" if self._light else "#a1dfb4")
@@ -578,9 +582,6 @@ class AlphaRingRunnerWorkspace(QWidget):
 
     def _sync_host_inspector_fold_state(self) -> None:
         sync_host_inspector_fold(self._viewer, self, folded=self._side_panels_folded)
-
-    def on_host_page_changed(self) -> None:
-        self._sync_host_inspector_fold_state()
 
     def set_side_panels_folded(self, folded: bool, *, sync_host_inspector: bool = True) -> None:
         target = bool(folded)
@@ -612,9 +613,103 @@ class AlphaRingRunnerWorkspace(QWidget):
         if pid:
             self.select_participant(str(pid))
 
+    def _flush_recording_tracker_deltas_locked(self) -> None:
+        if self._recording_active:
+            self._rec_accum_estimates += max(0, int(self.tracker.estimate_count) - self._rec_base_estimates)
+            self._rec_accum_bt_resets += max(0, int(self.tracker.bt_reset_count) - self._rec_base_bt_resets)
+        self._rec_base_estimates = int(self.tracker.estimate_count)
+        self._rec_base_bt_resets = int(self.tracker.bt_reset_count)
+
+    def _reset_live_dsp_buffers_locked(self, *, channel_mode: str) -> None:
+        self._flush_recording_tracker_deltas_locked()
+        self.tracker.reset()
+        self.tracker.set_channel_mode(channel_mode)
+        self._rec_base_estimates = int(self.tracker.estimate_count)
+        self._rec_base_bt_resets = int(self.tracker.bt_reset_count)
+        self.guard.reset()
+        self.guard.set_channel_mode(channel_mode)
+        self.spectrogram.reset()
+        self.spectrogram.set_channel_mode(channel_mode)
+        self.engine.clear_live_readings()
+
+    def _reset_replay_dsp_locked(self, *, channel_mode: str, boost_mode: str) -> None:
+        self._replay_tracker.reset()
+        self._replay_tracker.set_channel_mode(channel_mode)
+        self._replay_spectrogram.reset()
+        self._replay_spectrogram.set_channel_mode(channel_mode)
+        self._replay_engine.abort_trial()
+        self._replay_engine.set_calibrating(False)
+        self._replay_engine.reset_calibration_to_defaults()
+        self._replay_engine.set_channel_mode(channel_mode)
+        self._replay_engine.set_boost_mode(boost_mode)
+        self._replay_engine.clear_live_readings()
+
+    def _sync_participant_combo_to_active(self) -> None:
+        cur_id = self.engine.participant_id
+        idx = self.participant_combo.findData(cur_id)
+        if idx >= 0 and self.participant_combo.currentIndex() != idx:
+            with QSignalBlocker(self.participant_combo):
+                self.participant_combo.setCurrentIndex(idx)
+
     def select_participant(self, participant_id: str) -> str:
-        rec = self.store.ensure_participant(participant_id)
+        if self._replay_active:
+            self._sync_participant_combo_to_active()
+            return self.engine.participant_id
         with self._dsp_lock:
+            if self._replay_active:
+                cur_id = self.engine.participant_id
+            else:
+                rec = self.store.ensure_participant(participant_id)
+                cur_id = rec.participant_id
+                if self.calibrator.active:
+                    self.calibrator.cancel()
+                    self.engine.set_calibrating(False)
+                if self.engine.trial_running:
+                    abort_evs = self.engine.abort_trial(
+                        mono_s=time.monotonic(),
+                        recorded_sample_index=self._latest_rec_sample_idx,
+                    )
+                    self._append_recorded_events(abort_evs)
+                    self.spectrogram.end_trial()
+                self.engine.set_participant_id(rec.participant_id)
+                # Always wipe all per-channel `_mode_anchors` before applying participant calibration
+                self.engine.reset_calibration_to_defaults()
+                if rec.calibration is not None:
+                    self.engine.set_calibration(rec.calibration)
+                self._reset_live_dsp_buffers_locked(channel_mode=self.engine.channel_mode)
+        if self._replay_active:
+            self._sync_participant_combo_to_active()
+            return cur_id
+        self._shown_cal_stage = "idle"
+
+        ch_idx = self.channel_combo.findData(self.engine.channel_mode)
+        if ch_idx >= 0 and self.channel_combo.currentIndex() != ch_idx:
+            with QSignalBlocker(self.channel_combo):
+                self.channel_combo.setCurrentIndex(ch_idx)
+
+        idx = self.participant_combo.findData(cur_id)
+        if idx < 0:
+            with QSignalBlocker(self.participant_combo):
+                self.participant_combo.addItem(cur_id, cur_id)
+                self.participant_combo.setCurrentIndex(self.participant_combo.count() - 1)
+        elif self.participant_combo.currentIndex() != idx:
+            with QSignalBlocker(self.participant_combo):
+                self.participant_combo.setCurrentIndex(idx)
+
+        self._sync_cal_buttons()
+        self._update_anchors_readout()
+        self._refresh_scoreboard_ui()
+        self._sync_visual_widgets_immediate()
+        self.status_note.setText(f"Selected {cur_id}. Calibrate 20 s or start a 1-minute trial.")
+        return cur_id
+
+    def reset_participant_calibration(self) -> None:
+        """Reset the active participant's personal anchors to clean defaults and flush stale DSP buffers."""
+        if self._replay_active:
+            return
+        with self._dsp_lock:
+            if self._replay_active:
+                return
             if self.calibrator.active:
                 self.calibrator.cancel()
                 self.engine.set_calibrating(False)
@@ -624,39 +719,29 @@ class AlphaRingRunnerWorkspace(QWidget):
                     recorded_sample_index=self._latest_rec_sample_idx,
                 )
                 self._append_recorded_events(abort_evs)
-            self.engine.set_participant_id(rec.participant_id)
-            if rec.calibration is not None:
-                self.engine.set_calibration(rec.calibration)
-                self.tracker.set_channel_mode(rec.calibration.channel_mode)
-                self.guard.set_channel_mode(rec.calibration.channel_mode)
-                self.spectrogram.set_channel_mode(rec.calibration.channel_mode)
-            else:
-                self.engine.reset_calibration_to_defaults()
-            self.spectrogram.clear_frozen_trial()
-
-        ch_idx = self.channel_combo.findData(self.engine.channel_mode)
-        if ch_idx >= 0 and self.channel_combo.currentIndex() != ch_idx:
-            with QSignalBlocker(self.channel_combo):
-                self.channel_combo.setCurrentIndex(ch_idx)
-
-        idx = self.participant_combo.findData(rec.participant_id)
-        if idx < 0:
-            with QSignalBlocker(self.participant_combo):
-                self.participant_combo.addItem(rec.participant_id, rec.participant_id)
-                self.participant_combo.setCurrentIndex(self.participant_combo.count() - 1)
-        elif self.participant_combo.currentIndex() != idx:
-            with QSignalBlocker(self.participant_combo):
-                self.participant_combo.setCurrentIndex(idx)
-
+                self.spectrogram.end_trial()
+            rec = self.store.ensure_participant(self.engine.participant_id)
+            rec.calibration = None
+            self.engine.reset_calibration_to_defaults()
+            self._reset_live_dsp_buffers_locked(channel_mode=self.engine.channel_mode)
+        self._shown_cal_stage = "idle"
         self._sync_cal_buttons()
         self._update_anchors_readout()
         self._refresh_scoreboard_ui()
-        self.status_note.setText(f"Selected {rec.participant_id}. Calibrate 20 s or start a 1-minute trial.")
-        return rec.participant_id
+        self._sync_visual_widgets_immediate()
+        self.status_note.setText(f"Reset {self.engine.participant_id} anchors to defaults.")
 
     def select_next_new_participant(self) -> str:
-        rec = self.store.add_next_participant()
+        if self._replay_active:
+            return self.engine.participant_id
+        with self._dsp_lock:
+            if self._replay_active:
+                return self.engine.participant_id
+            rec = self.store.add_next_participant()
         return self.select_participant(rec.participant_id)
+
+    def add_next_participant(self) -> str:
+        return self.select_next_new_participant()
 
     def _on_channel_combo_changed(self, _idx: int) -> None:
         mode = self.channel_combo.currentData()
@@ -666,23 +751,57 @@ class AlphaRingRunnerWorkspace(QWidget):
     def set_channel_mode(self, mode: str) -> None:
         if mode not in ("oz", "posterior_mean"):
             return
+        aborted_trial = False
+        aborted_cal = False
         with self._dsp_lock:
-            if self.calibrator.active:
-                self.calibrator.cancel()
-                self.engine.set_calibrating(False)
-            self.tracker.set_channel_mode(mode)
-            self.guard.set_channel_mode(mode)
-            self.engine.set_channel_mode(mode)
-            self.spectrogram.set_channel_mode(mode)
-            self._replay_tracker.set_channel_mode(mode)
-            self._replay_spectrogram.set_channel_mode(mode)
-            self._replay_engine.set_channel_mode(mode)
+            changed = mode != self.engine.channel_mode
+            replay_changed = (
+                self._replay_engine.channel_mode != mode
+                or self._replay_tracker.channel_mode != mode
+                or self._replay_spectrogram.channel_mode != mode
+            )
+            if changed:
+                if self.calibrator.active:
+                    self.calibrator.cancel()
+                    self.engine.set_calibrating(False)
+                    aborted_cal = True
+                if self.engine.trial_running:
+                    abort_evs = self.engine.abort_trial(
+                        mono_s=time.monotonic(),
+                        recorded_sample_index=self._latest_rec_sample_idx,
+                    )
+                    self._append_recorded_events(abort_evs)
+                    self.spectrogram.end_trial()
+                    aborted_trial = True
+                self.engine.set_channel_mode(mode)
+                self._reset_live_dsp_buffers_locked(channel_mode=mode)
+                self._reset_replay_dsp_locked(channel_mode=mode, boost_mode=self.engine.boost_mode)
+            elif replay_changed:
+                self.tracker.set_channel_mode(mode)
+                self.guard.set_channel_mode(mode)
+                self.spectrogram.set_channel_mode(mode)
+                self._reset_replay_dsp_locked(channel_mode=mode, boost_mode=self.engine.boost_mode)
+            else:
+                self.tracker.set_channel_mode(mode)
+                self.guard.set_channel_mode(mode)
+                self.spectrogram.set_channel_mode(mode)
+                self._replay_tracker.set_channel_mode(mode)
+                self._replay_spectrogram.set_channel_mode(mode)
+                self._replay_engine.set_channel_mode(mode)
+        if changed:
+            self._shown_cal_stage = "idle"
         idx = self.channel_combo.findData(mode)
         if idx >= 0 and self.channel_combo.currentIndex() != idx:
             with QSignalBlocker(self.channel_combo):
                 self.channel_combo.setCurrentIndex(idx)
         self._sync_cal_buttons()
         self._update_anchors_readout()
+        if changed and not self._replay_active and (aborted_trial or aborted_cal):
+            mode_title = "Oz (Ch 7)" if mode == "oz" else "PO7 + Oz + PO8 Mean"
+            suffix = "active trial stopped" if aborted_trial else "calibration cancelled"
+            self.status_note.setText(f"Switched electrode to {mode_title} ({suffix}).")
+        if changed or replay_changed:
+            self._sync_visual_widgets_immediate()
 
     def _on_boost_mode_changed(self, _idx: int) -> None:
         bmode = self.boost_mode_combo.currentData()
@@ -703,13 +822,40 @@ class AlphaRingRunnerWorkspace(QWidget):
     def _sync_cal_buttons(self) -> None:
         cal_on = self.calibrator.active
         trial_on = self.engine.trial_running
+        rep_on = self._replay_active
+        busy_live = cal_on or trial_on
         self.calibrate_dual_button.setText("Finish Cal" if cal_on else "Calibrate (20 s EO+EC)")
-        self.calibrate_quick_button.setEnabled(not cal_on and not self._replay_active)
-        self.calibrate_dual_button.setEnabled(not self._replay_active)
-        self.warmup_button.setEnabled(not self._replay_active)
-        self.without_aid_button.setEnabled(not self._replay_active)
-        self.with_aid_button.setEnabled(not self._replay_active)
-        self.stop_trial_button.setEnabled(trial_on and not self._replay_active)
+        self.calibrate_quick_button.setEnabled(not cal_on and not rep_on)
+        self.calibrate_dual_button.setEnabled(not rep_on)
+        self.reset_cal_button.setEnabled(not busy_live and not rep_on)
+        self.channel_combo.setEnabled(not busy_live)
+        self.participant_combo.setEnabled(not rep_on)
+        self.add_participant_button.setEnabled(not rep_on)
+        self.warmup_button.setEnabled(not rep_on)
+        self.without_aid_button.setEnabled(not rep_on)
+        self.with_aid_button.setEnabled(not rep_on)
+        self.stop_trial_button.setEnabled(trial_on and not rep_on)
+        self.replayActiveChanged.emit(rep_on)
+
+    def _sync_cal_stage_status_note(self) -> None:
+        if not self.calibrator.active:
+            self._shown_cal_stage = "idle"
+            return
+        cur_stage = self.calibrator.stage
+        if cur_stage != self._shown_cal_stage:
+            self._shown_cal_stage = cur_stage
+            if self.calibrator.cal_mode == "dual_20s" and cur_stage == "high_anchor":
+                self.status_note.setText("Stage 2/2 (10 s): Close EYES gently to measure peak alpha.")
+
+    def _render_finished_calibration_ui(self, result: RingCalibrationResult) -> None:
+        self._shown_cal_stage = "idle"
+        self._sync_cal_buttons()
+        self._update_anchors_readout()
+        tag = " (fallback)" if result.used_fallback else ""
+        self.status_note.setText(
+            f"Calibrated {self.engine.participant_id}: Ring [{result.ring_in_uv2:.1f}–{result.ring_out_uv2:.1f} µV²]{tag}. "
+            "Ready for Warmup or 1. Without Aid (60 s)."
+        )
 
     def toggle_calibration(self, cal_mode: str = "dual_20s") -> None:
         if self._replay_active:
@@ -718,11 +864,12 @@ class AlphaRingRunnerWorkspace(QWidget):
         with self._dsp_lock:
             if self.calibrator.active:
                 res = self.calibrator.finish_early()
-                self._apply_finished_calibration(res, now)
+                self._apply_finished_calibration(res, now, sync_ui=True)
                 return
             if self.engine.trial_running:
                 evs = self.engine.abort_trial(mono_s=now, recorded_sample_index=self._latest_rec_sample_idx)
                 self._append_recorded_events(evs)
+                self.spectrogram.end_trial()
             self.spectrogram.clear_frozen_trial()
             self.calibrator.start(now, channel_mode=self.engine.channel_mode, cal_mode=cal_mode)
             self.engine.set_calibrating(True)
@@ -734,13 +881,20 @@ class AlphaRingRunnerWorkspace(QWidget):
                 "participant_id": self.engine.participant_id,
                 "detail": f"cal_mode={cal_mode} channel_mode={self.engine.channel_mode}",
             }])
+        self._shown_cal_stage = self.calibrator.stage
         self._sync_cal_buttons()
         if cal_mode == "dual_20s":
             self.status_note.setText("Stage 1/2 (10 s): Keep EYES OPEN with relaxed gaze.")
         else:
             self.status_note.setText("Quick Calibration (10 s): Keep EYES OPEN with relaxed gaze.")
 
-    def _apply_finished_calibration(self, result: RingCalibrationResult, now: float) -> None:
+    def _apply_finished_calibration(
+        self,
+        result: RingCalibrationResult,
+        now: float,
+        *,
+        sync_ui: bool = True,
+    ) -> None:
         with self._dsp_lock:
             self.engine.set_calibrating(False)
             self.engine.set_calibration(result)
@@ -756,13 +910,10 @@ class AlphaRingRunnerWorkspace(QWidget):
                     f"ring=[{result.ring_in_uv2:.2f},{result.ring_out_uv2:.2f}]"
                 ),
             }])
-        self._sync_cal_buttons()
-        self._update_anchors_readout()
-        tag = " (fallback)" if result.used_fallback else ""
-        self.status_note.setText(
-            f"Calibrated {self.engine.participant_id}: Ring [{result.ring_in_uv2:.1f}–{result.ring_out_uv2:.1f} µV²]{tag}. "
-            "Ready for Warmup or 1. Without Aid (60 s)."
-        )
+            if not sync_ui:
+                self._pending_cal_ui_result = result
+                return
+        self._render_finished_calibration_ui(result)
 
     def start_condition(self, condition: str, *, duration_s: Optional[float] = None) -> None:
         if self._replay_active or condition not in VALID_CONDITIONS:
@@ -784,7 +935,8 @@ class AlphaRingRunnerWorkspace(QWidget):
                     recorded_sample_index=self._latest_rec_sample_idx,
                 )
                 self._append_recorded_events(abort_evs)
-            self.spectrogram.clear_frozen_trial()
+                self.spectrogram.end_trial()
+            self.spectrogram.begin_trial()
             evs = self.engine.start_trial(
                 condition,
                 participant_id=self.engine.participant_id,
@@ -793,6 +945,7 @@ class AlphaRingRunnerWorkspace(QWidget):
                 recorded_sample_index=self._latest_rec_sample_idx,
             )
             self._append_recorded_events(evs)
+        self._shown_cal_stage = "idle"
         self._sync_cal_buttons()
         rerun_note = f" (Click Stop to keep prior {prev_run.distance_m:.1f} m.)" if prev_run is not None else ""
         if condition == "without_aid":
@@ -815,6 +968,7 @@ class AlphaRingRunnerWorkspace(QWidget):
         with self._dsp_lock:
             evs = self.engine.abort_trial(mono_s=now, recorded_sample_index=self._latest_rec_sample_idx)
             self._append_recorded_events(evs)
+            self.spectrogram.end_trial()
         self._sync_cal_buttons()
         self.status_note.setText("Trial stopped.")
 
@@ -878,11 +1032,22 @@ class AlphaRingRunnerWorkspace(QWidget):
             QMessageBox.warning(self, "Export JSON failed", str(exc))
             return None
 
-    def on_recording_started(self, _path: Path, _start_mono_s: float) -> None:
+    def on_recording_started(
+        self,
+        _path: Path,
+        _start_mono_s: float,
+        *,
+        initial_sample_index: int = 0,
+    ) -> None:
         with self._dsp_lock:
             self._recording_active = True
+            self._sealed_recording_snapshot = None
             self._recorded_events.clear()
-            self._latest_rec_sample_idx = 0
+            self._latest_rec_sample_idx = max(0, int(initial_sample_index))
+            self._rec_base_estimates = int(self.tracker.estimate_count)
+            self._rec_base_bt_resets = int(self.tracker.bt_reset_count)
+            self._rec_accum_estimates = 0
+            self._rec_accum_bt_resets = 0
 
     def _append_recorded_events(self, events: list[dict[str, Any]]) -> None:
         if not self._recording_active or not events:
@@ -890,22 +1055,64 @@ class AlphaRingRunnerWorkspace(QWidget):
         for ev in events:
             self._recorded_events.append(copy.deepcopy(ev))
 
-    def capture_recording_enrichment_snapshot(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """Return immutable `(manifest_payload, events)` for `.gteg` worker-thread enrichment."""
-        with self._dsp_lock:
-            payload = self.store.to_manifest_payload(
-                active_participant_id=self.engine.participant_id,
-                channel_mode=self.engine.channel_mode,
-                boost_mode=self.engine.boost_mode,
-                extra={
-                    "alpha_10hz_estimates": int(self.tracker.estimate_count),
-                    "dropout_resets": int(self.tracker.bt_reset_count),
-                },
-            )
-            events = copy.deepcopy(self._recorded_events)
+    def _seal_recording_snapshot_locked(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        if self._sealed_recording_snapshot is not None:
             self._recording_active = False
-            self._recorded_events.clear()
-        return payload, events
+            return self._sealed_recording_snapshot
+        if self._recording_active:
+            est_delta = self._rec_accum_estimates + max(
+                0, int(self.tracker.estimate_count) - self._rec_base_estimates
+            )
+            rst_delta = self._rec_accum_bt_resets + max(
+                0, int(self.tracker.bt_reset_count) - self._rec_base_bt_resets
+            )
+        else:
+            est_delta = max(0, int(self.tracker.estimate_count) - self._rec_base_estimates)
+            rst_delta = max(0, int(self.tracker.bt_reset_count) - self._rec_base_bt_resets)
+        payload = self.store.to_manifest_payload(
+            active_participant_id=self.engine.participant_id,
+            channel_mode=self.engine.channel_mode,
+            boost_mode=self.engine.boost_mode,
+            extra={
+                "alpha_10hz_estimates": int(est_delta),
+                "dropout_resets": int(rst_delta),
+            },
+        )
+        events = copy.deepcopy(self._recorded_events)
+        self._sealed_recording_snapshot = (copy.deepcopy(payload), events)
+        self._recording_active = False
+        self._recorded_events.clear()
+        self._rec_accum_estimates = 0
+        self._rec_accum_bt_resets = 0
+        self._rec_base_estimates = int(self.tracker.estimate_count)
+        self._rec_base_bt_resets = int(self.tracker.bt_reset_count)
+        return self._sealed_recording_snapshot
+
+    def has_pending_recording_snapshot(self) -> bool:
+        """Return whether this workspace participated in an active or sealed pending `.gteg` recording."""
+        with self._dsp_lock:
+            return bool(self._recording_active or self._sealed_recording_snapshot is not None)
+
+    def seal_recording_enrichment_snapshot(self) -> Optional[tuple[dict[str, Any], list[dict[str, Any]]]]:
+        """Deterministically freeze `(manifest_payload, events)` at `recordingSealed` when active."""
+        with self._dsp_lock:
+            if not self._recording_active and self._sealed_recording_snapshot is None:
+                return None
+            snap = self._seal_recording_snapshot_locked()
+            return copy.deepcopy(snap[0]), copy.deepcopy(snap[1])
+
+    def clear_sealed_recording_snapshot(self) -> None:
+        """Release cached sealed recording snapshot after `settled(True)` or discarded spool."""
+        with self._dsp_lock:
+            self._sealed_recording_snapshot = None
+
+    def capture_recording_enrichment_snapshot(self) -> Optional[tuple[dict[str, Any], list[dict[str, Any]]]]:
+        """Return immutable `(manifest_payload, events)` for `.gteg` worker-thread enrichment (retry-safe)."""
+        with self._dsp_lock:
+            if not self._recording_active and self._sealed_recording_snapshot is None:
+                return None
+            snap = self._seal_recording_snapshot_locked()
+            return copy.deepcopy(snap[0]), copy.deepcopy(snap[1])
 
     # --- Host Stream Drain & 60 Hz Tick ---
 
@@ -952,97 +1159,333 @@ class AlphaRingRunnerWorkspace(QWidget):
             )
         self.status_note.setText(reason)
 
-    def process_raw_frames(
-        self,
-        frames: list[tuple[np.ndarray, np.ndarray, float, Optional[int]]],
-        *,
-        buffer: Any = None,
-    ) -> None:
-        host_replay = self._is_host_in_replay(buffer)
-        if host_replay != self._replay_active:
-            self._set_replay_active(host_replay)
-
-        if not frames:
+    def _sync_visual_widgets_immediate(self) -> None:
+        if self._replay_active:
+            with self._dsp_lock:
+                rep_snap = self._replay_engine.snapshot()
+                rep_spec = self._replay_spectrogram.compute_live_snapshot(window_s=60.0)
+                rep_fill = self._replay_tracker.buffer_fill_for_mode(self.engine.channel_mode)
+            self._apply_signal_pill("replay", REPLAY_BADGE_TEXT)
+            self.ring_widget.update_gauge(
+                radius_norm=float(rep_snap["live_radius_norm"]),
+                aid_visible=True,
+                boost_active=bool(rep_snap["boost_active"]),
+                signal_ok=True,
+                alpha_uv2=rep_snap["alpha_uv2"],
+                ring_in_uv2=float(rep_snap["ring_in_uv2"]),
+                ring_out_uv2=float(rep_snap["ring_out_uv2"]),
+                phase="idle",
+                replay_mode=True,
+                cal_stage_text=f"{REPLAY_BADGE_TEXT} ({rep_fill}/500)",
+                dt_s=0.0,
+            )
+            self.runner_widget.update_runner(rep_snap, replay_mode=True, dt_s=0.0)
+            self.spectrogram_widget.set_spectrogram(rep_spec, masked=False)
             return
-
         with self._dsp_lock:
-            if self._replay_active:
-                for eeg, tel, arr_s, _rec_idx in frames:
-                    self._replay_spectrogram.push_frame(eeg, tel)
-                    for est in self._replay_tracker.push_frame(eeg, tel, arr_s):
-                        self._replay_engine.apply_alpha_estimate(est)
-                return
+            snap = self.engine.snapshot()
+            buf_fill = self.tracker.buffer_fill_for_mode(self.engine.channel_mode)
+            win_samples = self.tracker.win_samples
+            spec_snap = (
+                self.spectrogram.frozen_trial
+                if (self.spectrogram.frozen_trial is not None and not self.engine.trial_running)
+                else self.spectrogram.compute_live_snapshot(window_s=60.0)
+            )
+        if not snap["signal_ok"]:
+            self._apply_signal_pill("hold", "SIGNAL HOLD")
+        elif snap["alpha_uv2"] is None:
+            self._apply_signal_pill("warmup", f"WARMUP {buf_fill}/{win_samples}")
+        else:
+            self._apply_signal_pill("ok", "SIGNAL OK")
+        self.ring_widget.update_gauge(
+            radius_norm=float(snap["live_radius_norm"]),
+            aid_visible=bool(snap["aid_visible"]),
+            boost_active=bool(snap["boost_active"]),
+            signal_ok=bool(snap["signal_ok"]),
+            alpha_uv2=snap["alpha_uv2"],
+            ring_in_uv2=float(snap["ring_in_uv2"]),
+            ring_out_uv2=float(snap["ring_out_uv2"]),
+            phase=str(snap["phase"]),
+            replay_mode=False,
+            cal_stage_text="",
+            dt_s=0.0,
+        )
+        self.runner_widget.update_runner(snap, replay_mode=False, dt_s=0.0)
+        mask_live_spec = bool(
+            snap["active_condition"] == "without_aid" and self.mask_spec_checkbox.isChecked()
+        )
+        self.spectrogram_widget.set_spectrogram(spec_snap, masked=mask_live_spec)
 
-            cal_candidates: list[AlphaEstimate] = []
-            for eeg, tel, arr_s, rec_idx in frames:
-                if rec_idx is not None:
-                    self._latest_rec_sample_idx = int(rec_idx) + max(0, len(eeg) - 1)
-                if tel.ndim == 2 and tel.shape[1] >= 9 and bool(np.any(tel[:, 8] == 1.0)):
-                    self._last_valid_frame_mono_s = time.monotonic()
-                    self._disconnected_hold = False
+    def _ingest_live_frames_locked(
+        self,
+        live_frames: list[tuple[np.ndarray, np.ndarray, float, Optional[int]]],
+        *,
+        sync_ui: bool,
+    ) -> Optional[RingCalibrationResult]:
+        if not live_frames:
+            return None
+        finished_cal: Optional[RingCalibrationResult] = None
+        cal_candidates: list[AlphaEstimate] = []
+        rem_batch_samples = sum(max(0, int(len(f[0]))) for f in live_frames)
+        fs_spec = self.spectrogram._fs
 
-                status = self.guard.update(eeg, tel, arr_s)
-                self._last_status = status
-                effective_ok = bool(status.signal_ok and not self.guard.in_hold and not self._disconnected_hold)
-                if self.engine.trial_running and not effective_ok:
-                    self.spectrogram.mark_gap()
-                else:
-                    self.spectrogram.push_frame(eeg, tel)
-                ests = self.tracker.push_frame(
-                    eeg,
-                    tel,
-                    arr_s,
-                    recorded_sample_index=rec_idx,
-                    sample_clean=self.guard.last_sample_clean,
+        for eeg, tel, arr_s, rec_idx in live_frames:
+            n_rows = max(0, int(len(eeg)))
+            frame_trial_start_s = (
+                max(0.0, self.engine.elapsed_active_s - (rem_batch_samples / fs_spec))
+                if self.engine.trial_running
+                else None
+            )
+            rem_batch_samples = max(0, rem_batch_samples - n_rows)
+
+            if rec_idx is not None:
+                if not self._recording_active and self._sealed_recording_snapshot is None:
+                    self._recording_active = True
+                    self._rec_base_estimates = int(self.tracker.estimate_count)
+                    self._rec_base_bt_resets = int(self.tracker.bt_reset_count)
+                    self._rec_accum_estimates = 0
+                    self._rec_accum_bt_resets = 0
+                self._latest_rec_sample_idx = int(rec_idx) + max(0, n_rows - 1)
+            if tel.ndim == 2 and tel.shape[1] >= 9 and bool(np.any(tel[:, 8] == 1.0)):
+                self._last_valid_frame_mono_s = time.monotonic()
+                self._disconnected_hold = False
+
+            status = self.guard.update(eeg, tel, arr_s)
+            self._last_status = status
+            effective_ok = bool(status.signal_ok and not self.guard.in_hold and not self._disconnected_hold)
+
+            if not self._disconnected_hold:
+                eff_status = (
+                    status
+                    if (not status.signal_ok or not self.guard.in_hold)
+                    else self._make_hold_status(status.reason or "Stabilizing after artifact", arr_s)
                 )
-                for est in ests:
-                    self.engine.apply_alpha_estimate(est)
-                    if est.is_window_clean_for_mode(self.engine.channel_mode) and effective_ok:
-                        cal_candidates.append(est)
-
-            if self._last_status is not None and not self._disconnected_hold:
                 sig_evs = self.engine.apply_signal_status(
-                    self._last_status,
-                    time.monotonic(),
+                    eff_status,
+                    arr_s,
                     recorded_sample_index=self._latest_rec_sample_idx,
                 )
                 self._append_recorded_events(sig_evs)
 
-            if self.calibrator.active:
-                now = time.monotonic()
-                sig_ok = bool(
-                    self._last_valid_frame_mono_s is not None
-                    and not self._disconnected_hold
-                    and self._last_status is not None
-                    and self._last_status.signal_ok
-                    and not self.guard.in_hold
+            if self.engine.trial_running and not effective_ok:
+                self.spectrogram.mark_gap()
+            else:
+                self.spectrogram.push_frame(
+                    eeg,
+                    tel,
+                    trial_elapsed_s=frame_trial_start_s if self.engine.trial_running else None,
                 )
-                _prog, cal_res = self.calibrator.update(now, cal_candidates, sig_ok)
-                if cal_res is not None:
-                    self._apply_finished_calibration(cal_res, now)
+            ests = self.tracker.push_frame(
+                eeg,
+                tel,
+                arr_s,
+                recorded_sample_index=rec_idx,
+                sample_clean=self.guard.last_sample_clean,
+            )
+            for est in ests:
+                if effective_ok and est.is_window_clean_for_mode(self.engine.channel_mode):
+                    self.engine.apply_alpha_estimate(est)
+                    cal_candidates.append(est)
 
-    def _set_replay_active(self, active: bool) -> None:
-        self._replay_active = bool(active)
+        if self.calibrator.active:
+            now = time.monotonic()
+            sig_ok = bool(
+                self._last_valid_frame_mono_s is not None
+                and not self._disconnected_hold
+                and self._last_status is not None
+                and self._last_status.signal_ok
+                and not self.guard.in_hold
+            )
+            _prog, cal_res = self.calibrator.update(now, cal_candidates, sig_ok)
+            if cal_res is not None:
+                self._apply_finished_calibration(cal_res, now, sync_ui=False)
+                if sync_ui:
+                    finished_cal = self._pending_cal_ui_result
+                    self._pending_cal_ui_result = None
+        return finished_cal
+
+    def process_raw_frames(
+        self,
+        frames: list[Any],
+        *,
+        buffer: Any = None,
+        sync_ui: bool = True,
+        seal_recording: bool = False,
+    ) -> None:
+        host_replay = self._is_host_in_replay(buffer)
+        cur_gen = getattr(buffer, "source_generation", None) if buffer is not None else None
+        has_recorder = getattr(buffer, "recorder", None) is not None
+
+        pre_replay_live: list[tuple[np.ndarray, np.ndarray, float, Optional[int]]] = []
+        active_live: list[tuple[np.ndarray, np.ndarray, float, Optional[int]]] = []
+        active_replay: list[tuple[np.ndarray, np.ndarray, float, Optional[int]]] = []
+
+        for item in frames:
+            if len(item) >= 6:
+                eeg, tel, arr_s, rec_idx, frame_is_replay, frame_gen = item[:6]
+                is_rep = bool(frame_is_replay)
+            else:
+                eeg, tel, arr_s, rec_idx = item[:4]
+                is_rep = host_replay
+                frame_gen = cur_gen
+
+            if is_rep:
+                if not host_replay:
+                    continue
+                if cur_gen is not None and frame_gen is not None and frame_gen != cur_gen:
+                    continue
+                active_replay.append((eeg, tel, arr_s, rec_idx))
+            else:
+                if host_replay:
+                    if not self._replay_active:
+                        pre_replay_live.append((eeg, tel, arr_s, rec_idx))
+                else:
+                    if cur_gen is not None and frame_gen is not None and frame_gen != cur_gen:
+                        continue
+                    active_live.append((eeg, tel, arr_s, rec_idx))
+
+        finished_cal: Optional[RingCalibrationResult] = None
+        if pre_replay_live:
+            with self._dsp_lock:
+                if seal_recording and self._recording_active and has_recorder:
+                    rec_pre = [f for f in pre_replay_live if f[3] is not None]
+                    post_pre = [f for f in pre_replay_live if f[3] is None]
+                    cal_a = self._ingest_live_frames_locked(rec_pre, sync_ui=sync_ui)
+                    self._seal_recording_snapshot_locked()
+                    cal_b = self._ingest_live_frames_locked(post_pre, sync_ui=sync_ui)
+                    finished_cal = cal_b if cal_b is not None else cal_a
+                else:
+                    finished_cal = self._ingest_live_frames_locked(pre_replay_live, sync_ui=sync_ui)
+            if sync_ui and finished_cal is not None:
+                self._render_finished_calibration_ui(finished_cal)
+                finished_cal = None
+
+        if host_replay != self._replay_active:
+            self._set_replay_active(host_replay, source_generation=cur_gen, sync_ui=sync_ui)
+        elif host_replay and cur_gen is not None and self._replay_source_generation != cur_gen:
+            with self._dsp_lock:
+                self._reset_replay_dsp_locked(
+                    channel_mode=self.engine.channel_mode,
+                    boost_mode=self.engine.boost_mode,
+                )
+                self._replay_source_generation = cur_gen
+        elif not host_replay and cur_gen is not None:
+            self._source_generation = cur_gen
+
+        if host_replay:
+            if seal_recording:
+                with self._dsp_lock:
+                    if self._recording_active:
+                        self._seal_recording_snapshot_locked()
+            if active_replay:
+                with self._dsp_lock:
+                    for eeg, tel, arr_s, _rec_idx in active_replay:
+                        self._replay_spectrogram.push_frame(eeg, tel)
+                        for est in self._replay_tracker.push_frame(eeg, tel, arr_s):
+                            self._replay_engine.apply_alpha_estimate(est)
+            return
+
+        if active_live or seal_recording:
+            with self._dsp_lock:
+                if seal_recording and self._recording_active and has_recorder:
+                    rec_live = [f for f in active_live if f[3] is not None]
+                    post_live = [f for f in active_live if f[3] is None]
+                    cal_a = self._ingest_live_frames_locked(rec_live, sync_ui=sync_ui)
+                    self._seal_recording_snapshot_locked()
+                    cal_b = self._ingest_live_frames_locked(post_live, sync_ui=sync_ui)
+                    finished_cal = cal_b if cal_b is not None else cal_a
+                else:
+                    if active_live:
+                        finished_cal = self._ingest_live_frames_locked(active_live, sync_ui=sync_ui)
+                    if seal_recording and self._recording_active:
+                        self._seal_recording_snapshot_locked()
+
+        if sync_ui:
+            if finished_cal is not None:
+                self._render_finished_calibration_ui(finished_cal)
+            elif self.calibrator.active:
+                self._sync_cal_stage_status_note()
+
+    def _set_replay_active(
+        self,
+        active: bool,
+        *,
+        source_generation: Optional[int] = None,
+        sync_ui: bool = True,
+    ) -> None:
+        note_text: str
         with self._dsp_lock:
+            self._replay_active = bool(active)
             if self._replay_active:
                 if self.calibrator.active:
                     self.calibrator.cancel()
                     self.engine.set_calibrating(False)
                 if self.engine.trial_running:
-                    self.engine.abort_trial(mono_s=time.monotonic())
-                self._replay_tracker.reset()
-                self._replay_spectrogram.reset()
+                    abort_evs = self.engine.abort_trial(
+                        mono_s=time.monotonic(),
+                        recorded_sample_index=self._latest_rec_sample_idx,
+                    )
+                    self._append_recorded_events(abort_evs)
+                    self.spectrogram.end_trial()
+                self._reset_replay_dsp_locked(
+                    channel_mode=self.engine.channel_mode,
+                    boost_mode=self.engine.boost_mode,
+                )
+                self._replay_source_generation = source_generation
+                note_text = "Replaying .gteg archive in isolated preview — live trials & calibration paused."
             else:
-                self._replay_tracker.reset()
-                self._replay_spectrogram.reset()
+                self._reset_replay_dsp_locked(
+                    channel_mode=self.engine.channel_mode,
+                    boost_mode=self.engine.boost_mode,
+                )
+                self._replay_source_generation = None
+                self._source_generation = source_generation
                 self._last_valid_frame_mono_s = None
                 self._disconnected_hold = False
+                note_text = f"Exited replay. {self.engine.participant_id} ready for calibration or 1-minute trials."
+            if not sync_ui:
+                self._pending_ui_sync = True
+                self._pending_status_note = note_text
+                return
+            self._pending_ui_sync = False
+            self._pending_status_note = None
+        self._shown_cal_stage = "idle"
         self._sync_cal_buttons()
+        self.status_note.setText(note_text)
 
     def step_ui(self, *, buffer: Any = None) -> None:
         host_replay = self._is_host_in_replay(buffer)
+        cur_gen = getattr(buffer, "source_generation", None) if buffer is not None else None
         if host_replay != self._replay_active:
-            self._set_replay_active(host_replay)
+            self._set_replay_active(host_replay, source_generation=cur_gen, sync_ui=True)
+        elif host_replay and cur_gen is not None and self._replay_source_generation != cur_gen:
+            with self._dsp_lock:
+                self._reset_replay_dsp_locked(
+                    channel_mode=self.engine.channel_mode,
+                    boost_mode=self.engine.boost_mode,
+                )
+                self._replay_source_generation = cur_gen
+
+        pending_cal_ui: Optional[RingCalibrationResult] = None
+        pending_note: Optional[str] = None
+        need_btn_sync = False
+        with self._dsp_lock:
+            if self._pending_cal_ui_result is not None:
+                pending_cal_ui = self._pending_cal_ui_result
+                self._pending_cal_ui_result = None
+            if self._pending_ui_sync:
+                need_btn_sync = True
+                self._pending_ui_sync = False
+            if self._pending_status_note is not None:
+                pending_note = self._pending_status_note
+                self._pending_status_note = None
+        if pending_cal_ui is not None:
+            self._render_finished_calibration_ui(pending_cal_ui)
+        if need_btn_sync:
+            self._shown_cal_stage = "idle"
+            self._sync_cal_buttons()
+        if pending_note is not None:
+            self.status_note.setText(pending_note)
 
         now = time.monotonic()
         dt_s = max(0.0, min(0.08, now - self._last_tick_mono_s))
@@ -1125,7 +1568,7 @@ class AlphaRingRunnerWorkspace(QWidget):
                 )
                 cal_prog, cal_res = self.calibrator.update(now, (), sig_ok_cal)
                 if cal_res is not None:
-                    self._apply_finished_calibration(cal_res, now)
+                    self._apply_finished_calibration(cal_res, now, sync_ui=False)
                     cal_prog = None
                 else:
                     rem_c = self.calibrator.stage_remaining_s
@@ -1169,6 +1612,13 @@ class AlphaRingRunnerWorkspace(QWidget):
                     boost_intervals=b_int,
                     elapsed_trial_s=el_t,
                 )
+            step_finished_cal = self._pending_cal_ui_result
+            self._pending_cal_ui_result = None
+
+        if step_finished_cal is not None:
+            self._render_finished_calibration_ui(step_finished_cal)
+        elif self.calibrator.active:
+            self._sync_cal_stage_status_note()
 
         if completed_trial is not None:
             self._sync_cal_buttons()

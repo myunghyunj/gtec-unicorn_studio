@@ -39,15 +39,15 @@ from gteg_format import write_gteg
 class FinderLaunchTest(unittest.TestCase):
     def test_restart_uses_the_launcher_in_a_relocated_release_app(self):
         with TemporaryDirectory(prefix="Unicorn release ") as tmp:
-            contents = Path(tmp).resolve() / "My EEG Viewer.app" / "Contents"
+            contents = Path(tmp).resolve() / "My EEG Studio.app" / "Contents"
             runtime = contents / "Resources" / "runtime"
             runtime.mkdir(parents=True)
-            launcher = contents / "MacOS" / "UnicornViewer"
+            launcher = contents / "MacOS" / "UnicornStudio"
             launcher.parent.mkdir()
             launcher.touch()
             argv = [str(runtime / "view_eeg.py"), "--simulate"]
             with patch.object(view_eeg, "__file__", argv[0]), \
-                 patch.dict(sys._xoptions, unicorn_viewer_bundle=str(launcher)), \
+                 patch.dict(sys._xoptions, unicorn_studio_bundle=str(launcher)), \
                  patch.object(os, "execv", side_effect=SystemExit) as execute, \
                  self.assertRaises(SystemExit):
                 view_eeg.restart_viewer(argv)
@@ -59,10 +59,10 @@ class FinderLaunchTest(unittest.TestCase):
         source = Path(view_eeg.__file__).resolve().parent
         with TemporaryDirectory(prefix="Unicorn app ") as tmp:
             project = Path(tmp)
-            contents = project / "Unicorn-Viewer.app" / "Contents"
-            launcher = contents / "MacOS" / "UnicornViewer"
+            contents = project / "gtec-Unicorn-Studio.app" / "Contents"
+            launcher = contents / "MacOS" / "UnicornStudio"
             launcher.parent.mkdir(parents=True)
-            original = source / "Unicorn-Viewer.app" / "Contents"
+            original = source / "gtec-Unicorn-Studio.app" / "Contents"
             shutil.copyfile(original / "Info.plist", contents / "Info.plist")
             subprocess.run(["cc", "-Os", original / "Resources" / "launcher.c", "-o", launcher],
                            check=True, capture_output=True)
@@ -82,7 +82,7 @@ class FinderLaunchTest(unittest.TestCase):
                 "    restart_viewer([sys.argv[0], '--simulate'])\n", encoding="utf8")
             subprocess.run([launcher, "--window", "6"], check=True, capture_output=True, timeout=20)
             runs = (project / "runs.jsonl").read_text().splitlines()
-            ident = "kr.ac.snu.binel.unicorn-viewer"
+            ident = "kr.ac.snu.binel.gtec-unicorn-studio"
             self.assertEqual([json.loads(line) for line in runs], [
                 [ident, True, ["--window", "6"]], [ident, True, ["--simulate"]],
             ])
@@ -150,7 +150,7 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertTrue(label.isVisible())
                 self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(label.text()))
                 self.assertEqual(detail.windowTitle(), "Cz · Electrode inspector")
-                self.assertEqual(self.window.windowTitle(), "Unicorn EEG Viewer")
+                self.assertEqual(self.window.windowTitle(), "gtec-Unicorn Studio")
 
     def test_montage_opens_independent_electrodes(self):
         viewer = self.viewer

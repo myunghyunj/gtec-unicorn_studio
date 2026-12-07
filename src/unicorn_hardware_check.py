@@ -87,7 +87,7 @@ def _is_writable_dir(path: Path) -> bool:
 def _resolve_default_runs_root(workspace_dir: Path | str | None = None) -> Path:
     """Use `<workspace>/runs` for writable checkouts, else user Documents data directory."""
     ws = Path(workspace_dir) if workspace_dir is not None else WORKSPACE_DIR
-    user_runs = Path.home() / "Documents" / "Unicorn EEG Monitor" / "runs"
+    user_runs = Path.home() / "Documents" / "gtec-Unicorn Studio" / "runs"
     if ws.match("*.app/Contents/Resources/runtime") or _is_installed_package_dir(ws) or not _is_writable_dir(ws):
         return user_runs
     runs_dir = ws / "runs"
@@ -3708,7 +3708,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         default=_resolve_default_runs_root(),
         help=(
             "Parent folder for timestamped run bundles "
-            "(default: <workspace>/runs when writable, else ~/Documents/Unicorn EEG Monitor/runs)."
+            "(default: <workspace>/runs when writable, else ~/Documents/gtec-Unicorn Studio/runs)."
         ),
     )
     parser.add_argument(

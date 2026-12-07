@@ -1,13 +1,13 @@
 #!/bin/zsh
-# Build a GNCL-compliant macOS ARM64 .dmg containing Unicorn-Viewer.app and MIT source.
+# Build a GNCL-compliant macOS ARM64 .dmg containing gtec-Unicorn-Studio.app and MIT source.
 #
-# - Compiles and ad-hoc signs Unicorn-Viewer.app inside /private/tmp to avoid
+# - Compiles and ad-hoc signs gtec-Unicorn-Studio.app inside /private/tmp to avoid
 #   Finder/iCloud extended attributes (Apple QA1940), targeting arm64 + minos 14.0.
 # - Stages ONLY an explicit, audited runtime allowlist (ZERO wildcard root copies,
 #   ZERO g.tec GNCL vendor binaries, ZERO .venv, ZERO private .gteg/.mp4/.mov files).
 # - Verifies lipo archs (arm64), vtool minos (14.0), codesign strictness, and
 #   strict staged payload allowlist audit.
-# - Produces dist/macos/unicorn-viewer-<version>-macos-arm64.dmg (+ .sha256).
+# - Produces dist/macos/gtec-unicorn-studio-<version>-macos-arm64.dmg (+ .sha256).
 set -euo pipefail
 
 REPO_ROOT="$(cd "${0:A:h}/.." && pwd)"
@@ -195,13 +195,13 @@ validate_macos_inputs() {
     fi
   done
 
-  local src_app="$src_root/Unicorn-Viewer.app"
+  local src_app="$src_root/gtec-Unicorn-Studio.app"
   for rel in \
     "Contents/Info.plist" \
     "Contents/Resources/launcher.c"
   do
     if [[ ! -f "$src_app/$rel" ]]; then
-      echo "ERROR: Missing required Unicorn-Viewer.app file: $src_app/$rel" >&2
+      echo "ERROR: Missing required gtec-Unicorn-Studio.app file: $src_app/$rel" >&2
       exit 1
     fi
   done
@@ -246,7 +246,7 @@ stage_macos_payload() {
   mkdir -p "$temp_bundle"
 
   {
-    local dst_app="$temp_bundle/Unicorn-Viewer.app"
+    local dst_app="$temp_bundle/gtec-Unicorn-Studio.app"
     local runtime="$dst_app/Contents/Resources/runtime"
     local rel src dst
     for rel in "${ALLOWLIST_FILES[@]}"; do
@@ -256,8 +256,8 @@ stage_macos_payload() {
       cp -p "$src" "$dst"
     done
 
-    # Stage ONLY allowlisted files inside Unicorn-Viewer.app
-    local src_app="$src_root/Unicorn-Viewer.app"
+    # Stage ONLY allowlisted files inside gtec-Unicorn-Studio.app
+    local src_app="$src_root/gtec-Unicorn-Studio.app"
     mkdir -p "$dst_app/Contents/MacOS" "$dst_app/Contents/Resources"
     for rel in \
       "Contents/Info.plist" \
@@ -271,8 +271,8 @@ stage_macos_payload() {
 
     cc -arch "$ARCH" -mmacosx-version-min="$MIN_MACOS" -Os -DUNICORN_PACKAGED \
       "$dst_app/Contents/Resources/launcher.c" \
-      -o "$dst_app/Contents/MacOS/UnicornViewer"
-    chmod +x "$runtime/scripts/setup_macos.command" "$dst_app/Contents/MacOS/UnicornViewer"
+      -o "$dst_app/Contents/MacOS/UnicornStudio"
+    chmod +x "$runtime/scripts/setup_macos.command" "$dst_app/Contents/MacOS/UnicornStudio"
 
     xattr -cr "$dst_app" 2>/dev/null || true
     for version_key in CFBundleVersion CFBundleShortVersionString; do
@@ -283,7 +283,7 @@ stage_macos_payload() {
     done
     codesign --force --deep --sign - "$dst_app"
     codesign --verify --deep --strict "$dst_app"
-    verify_macho_target "$dst_app/Contents/MacOS/UnicornViewer"
+    verify_macho_target "$dst_app/Contents/MacOS/UnicornStudio"
 
     # Strict allowlist + GNCL non-redistribution + zero private/scratch audit
     python3 "$REPO_ROOT/packaging/build_windows.py" --audit-stage "$temp_bundle" --audit-target macos
@@ -321,10 +321,10 @@ if [[ -n "$STAGE_ONLY_DIR" ]]; then
   exit 0
 fi
 
-DMG_NAME="unicorn-viewer-${VERSION}-macos-arm64.dmg"
+DMG_NAME="gtec-unicorn-studio-${VERSION}-macos-arm64.dmg"
 DMG_PATH="$OUT_DIR/$DMG_NAME"
 
-BUILD_ROOT="$(mktemp -d /private/tmp/unicorn-viewer-dmg.XXXXXX)"
+BUILD_ROOT="$(mktemp -d /private/tmp/gtec-unicorn-studio-dmg.XXXXXX)"
 cleanup() { rm -rf "$BUILD_ROOT"; }
 trap cleanup EXIT
 
@@ -332,7 +332,7 @@ STAGE_ROOT="$BUILD_ROOT/volume"
 mkdir -p "$OUT_DIR" "$STAGE_ROOT"
 stage_macos_payload "$SOURCE_ROOT" "$STAGE_ROOT"
 
-volume_name="Unicorn Viewer ${VERSION}"
+volume_name="gtec-Unicorn Studio ${VERSION}"
 image="$BUILD_ROOT/$DMG_NAME"
 if LC_ALL=C hdiutil create -volname "$volume_name" -srcfolder "$STAGE_ROOT" \
     -ov -format UDZO "$image" 2>"$BUILD_ROOT/create.log"; then

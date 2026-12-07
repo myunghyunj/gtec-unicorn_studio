@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Alpha Calm Trainer — Reference Unicorn Viewer Plugin Built on `eeg_plugin_sdk`.
+"""Alpha Calm Trainer — Reference gtec-Unicorn Studio Plugin Built on `eeg_plugin_sdk`.
 
 Demonstrates how a complete real-time posterior 8–12 Hz alpha neurofeedback
 protocol (smooth calm-ring + 4s/6s breath pacer, PO7/Oz/PO8 bars, 10 s quick
@@ -16,8 +16,7 @@ import math
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
-import weakref
+from typing import Any, Optional
 
 from PySide6.QtCore import QEvent, QRectF, Qt
 from PySide6.QtGui import QAction, QColor, QFont, QKeyEvent, QPainter, QPen
@@ -65,72 +64,9 @@ _STREAM_STALL_TIMEOUT_S = 2.0
 DEFAULT_TARGET_UV2: float = DEFAULT_BASELINE_UV2 * 1.25
 
 
-def _make_calm_unmount_enricher(
-    rec_ctrl: Any,
-    summary: dict[str, Any],
-) -> Callable[[Optional[Path]], Optional[Path]]:
-    """Create a thread-safe pure-Python one-shot enricher surviving unmount & save retries."""
-    payload_copy = copy.deepcopy(summary)
-    rc_ref = weakref.ref(rec_ctrl) if rec_ctrl is not None else None
-    lock = threading.Lock()
-    done = [False]
-
-    def _cleanup() -> None:
-        rc = rc_ref() if rc_ref is not None else None
-        if rc is None:
-            return
-        unreg = getattr(rc, "unregister_post_save_enricher", None)
-        if callable(unreg):
-            try:
-                unreg(_run_once)
-            except Exception:
-                pass
-        if hasattr(rc, "recordingStarted"):
-            try:
-                rc.recordingStarted.disconnect(_cancel)
-            except Exception:
-                pass
-        if hasattr(rc, "settled"):
-            try:
-                rc.settled.disconnect(_on_settled)
-            except Exception:
-                pass
-
-    def _cancel(*_a: Any) -> None:
-        with lock:
-            done[0] = True
-        _cleanup()
-
-    def _on_settled(ok: bool) -> None:
-        rc = rc_ref() if rc_ref is not None else None
-        rec = getattr(rc, "recorder", None) if rc is not None else None
-        still_pending = bool(rec is not None and getattr(rec, "pending", False))
-        if bool(ok) or not still_pending:
-            _cancel()
-
-    def _run_once(saved_path: Optional[Path]) -> Optional[Path]:
-        with lock:
-            if done[0]:
-                return saved_path
-            done[0] = True
-        _cleanup()
-        if saved_path is None or not Path(saved_path).is_file():
-            return saved_path
-        return enrich_gteg_manifest_key(Path(saved_path), "alpha_calm_trainer", payload_copy)
-
-    if rec_ctrl is not None and callable(getattr(rec_ctrl, "register_post_save_enricher", None)):
-        rec_ctrl.register_post_save_enricher(_run_once)
-        if hasattr(rec_ctrl, "recordingStarted"):
-            try:
-                rec_ctrl.recordingStarted.connect(_cancel)
-            except Exception:
-                pass
-        if hasattr(rec_ctrl, "settled"):
-            try:
-                rec_ctrl.settled.connect(_on_settled)
-            except Exception:
-                pass
-    return _run_once
+def _enrich_calm_snapshot(saved_path: Path, summary: dict[str, Any]) -> Path:
+    """Pure worker-safe `.gteg` manifest writer holding zero plugin/widget references."""
+    return enrich_gteg_manifest_key(saved_path, "alpha_calm_trainer", summary)
 
 
 class _CalmRingWidget(QWidget):
@@ -394,6 +330,7 @@ class AlphaCalmTrainerPlugin(BaseViewerPlugin):
         self.guard = ArtifactAndTiltGuard(guard_mode="dry_cap", channel_mode=self._channel_mode)
         self.calibrator = BaselineCalibrator(duration_s=10.0, exclude_s=1.5)
         self._raw_sub: Any = None
+        self._enrich_sub: Any = None
         self._tagged_frames: deque[tuple[Any, Any, float, Optional[int], Optional[int]]] = deque(
             maxlen=max(512, int(math.ceil(20.0 * 250.0 / self._frame_size)))
         )
@@ -417,6 +354,7 @@ class AlphaCalmTrainerPlugin(BaseViewerPlugin):
         # Per-recording-session isolated metrics (reset on every recording start)
         self._rec_session_active: bool = False
         self._rec_session_id: Optional[int] = None
+        self._sealed_rec_summary: Optional[dict[str, Any]] = None
         self._rec_alpha_count: int = 0
         self._rec_ratio_sum: float = 0.0
         self._rec_ratio_count: int = 0
@@ -424,9 +362,6 @@ class AlphaCalmTrainerPlugin(BaseViewerPlugin):
         self._rec_streak_s: float = 0.0
         self._rec_best_streak_s: float = 0.0
         self._rec_dropout_base: int = 0
-        self._unmount_summary_snapshot: Optional[dict[str, Any]] = None
-        self._unmount_enrich_runner: Optional[Callable[[Optional[Path]], Optional[Path]]] = None
-        self._last_enriched_worker_id: Optional[int] = None
         self._signal_ok: bool = True
         self._hold_reason: str = "Warming up (0/500)…"
         self._last_frame_mono_s: Optional[float] = None
@@ -447,6 +382,12 @@ class AlphaCalmTrainerPlugin(BaseViewerPlugin):
         if idx >= 0:
             ws.mode_combo.setCurrentIndex(idx)
         return ws
+
+    def _tag_raw_frame(
+        self, _eeg: Any, _tel: Any, _arrived: float, _rec_idx: Optional[int]
+    ) -> tuple[Optional[int]]:
+        gen = getattr(self.buffer, "source_generation", None) if self.buffer is not None else None
+        return (gen,)
 
     def _on_raw_frame_tagged(
         self, eeg: Any, tel: Any, arrived: float, rec_idx: Optional[int]
@@ -470,6 +411,7 @@ class AlphaCalmTrainerPlugin(BaseViewerPlugin):
             return
         self._rec_session_active = True
         self._rec_session_id = session_id
+        self._sealed_rec_summary = None
         self._rec_alpha_count = 0
         self._rec_ratio_sum = 0.0
         self._rec_ratio_count = 0
@@ -479,9 +421,6 @@ class AlphaCalmTrainerPlugin(BaseViewerPlugin):
         self._rec_dropout_base = self.tracker.bt_reset_count
         self._ratio_sum = 0.0
         self._ratio_count = 0
-        self._unmount_summary_snapshot = None
-        self._unmount_enrich_runner = None
-        self._last_enriched_worker_id = None
 
     def _build_summary_locked(self) -> dict[str, Any]:
         if self._rec_session_active:
@@ -519,19 +458,32 @@ class AlphaCalmTrainerPlugin(BaseViewerPlugin):
             ),
         }
 
+    def _seal_recording_summary_locked(self) -> Optional[dict[str, Any]]:
+        if self._sealed_rec_summary is not None:
+            self._rec_session_active = False
+            self._rec_session_id = None
+            return self._sealed_rec_summary
+        if not self._rec_session_active:
+            return None
+        self._sealed_rec_summary = copy.deepcopy(self._build_summary_locked())
+        self._rec_session_active = False
+        self._rec_session_id = None
+        return self._sealed_rec_summary
+
     def on_mount(self, ctx: PluginContext) -> None:
         self._last_tick_s = time.monotonic()
         self._last_frame_mono_s = None
+        self._sealed_rec_summary = None
         self._source_generation = getattr(self.buffer, "source_generation", None)
-        self._unmount_summary_snapshot = None
-        self._unmount_enrich_runner = None
-        self._last_enriched_worker_id = None
         self._raw_sub = self.subscribe_raw_stream(
-            frame_size=self._frame_size, on_frame=self._on_raw_frame_tagged
+            frame_size=self._frame_size, tag_fn=self._tag_raw_frame
         )
-        self.subscribe_recording_enricher(
-            self._enrich_gteg_on_save,
+        self._enrich_sub = self.subscribe_recording_enricher(
             on_started=self._on_recording_started,
+            on_sealed=self._on_recording_sealed,
+            on_settled=self._on_recording_settled,
+            snapshot_provider=self._capture_recording_snapshot,
+            snapshot_enricher=_enrich_calm_snapshot,
         )
         recorder = getattr(self.buffer, "recorder", None) if self.buffer is not None else None
         if recorder is not None and bool(getattr(recorder, "recording", False)):
@@ -541,38 +493,10 @@ class AlphaCalmTrainerPlugin(BaseViewerPlugin):
         self.create_timer(33, self._on_tick, start=True)
 
     def on_unmount(self) -> None:
-        rec_ctrl = getattr(self.viewer, "recording", None) if self.viewer is not None else None
-        recorder = getattr(self.buffer, "recorder", None) if self.buffer is not None else None
-        save_inflight = bool(rec_ctrl is not None and getattr(rec_ctrl, "worker", None) is not None)
-        rec_pending = bool(
-            recorder is not None
-            and (getattr(recorder, "recording", False) or getattr(recorder, "pending", False))
-        )
-        if (save_inflight or rec_pending) and self.buffer is not None:
-            flush_fn = getattr(self.buffer, "flush_raw_listeners", None)
-            if callable(flush_fn):
-                try:
-                    flush_fn(timeout=2.0)
-                except TypeError:
-                    try:
-                        flush_fn()
-                    except Exception:
-                        pass
-                except Exception:
-                    pass
-        cur_worker = getattr(rec_ctrl, "worker", None) if rec_ctrl is not None else None
+        if self._enrich_sub is not None:
+            self._enrich_sub.detach()
+            self._enrich_sub = None
         with self._dsp_lock:
-            self._drain_frames_locked(time.monotonic())
-            already_enriched = bool(
-                cur_worker is not None and self._last_enriched_worker_id == id(cur_worker)
-            )
-            if (save_inflight or rec_pending) and not already_enriched:
-                snap_summary = copy.deepcopy(self._build_summary_locked())
-                self._rec_session_active = False
-                self._rec_session_id = None
-                runner = _make_calm_unmount_enricher(rec_ctrl, snap_summary)
-                if save_inflight:
-                    self._unmount_enrich_runner = runner
             if self.calibrator.active:
                 self.calibrator.cancel()
             self._pre_replay_calibration = None
@@ -813,58 +737,19 @@ class AlphaCalmTrainerPlugin(BaseViewerPlugin):
             target_uv2=target_uv2,
         )
 
-    def _drain_frames_locked(self, now: float) -> int:
-        raw_sub = self._raw_sub
-        cur_gen = getattr(self.buffer, "source_generation", None) if self.buffer is not None else None
-        if cur_gen is not None and self._source_generation is not None and cur_gen != self._source_generation:
-            # Source generation changed (replay entry/exit or EOF continuity reset): reset DSP cleanly
-            self.tracker.reset()
-            self.guard.reset()
-            self._calm_ema = 0.0
-            self._streak_s = 0.0
-            self._signal_ok = True
-            self._hold_reason = "Warming up (0/500)…"
-            self._source_generation = cur_gen
-        elif self._source_generation is None and cur_gen is not None:
-            self._source_generation = cur_gen
-
-        tagged_items: list[tuple[Any, Any, float, Optional[int], Optional[int]]] = []
-        with self._tagged_lock:
-            while self._tagged_frames:
-                tagged_items.append(self._tagged_frames.popleft())
-
-        sub_items = raw_sub.drain() if raw_sub is not None else []
-        if tagged_items:
-            items_with_gen = tagged_items
-        elif sub_items:
-            items_with_gen = [(eeg, tel, arr, rec_i, cur_gen) for eeg, tel, arr, rec_i in sub_items]
-        else:
-            return 0
-
-        filtered: list[tuple[Any, Any, float, Optional[int]]] = []
-        for eeg, tel, arrived, rec_idx, frame_gen in items_with_gen:
-            if cur_gen is not None and frame_gen is not None and frame_gen != cur_gen:
-                continue
-            filtered.append((eeg, tel, arrived, rec_idx))
-        if not filtered:
-            return 0
-
-        self._last_frame_mono_s = now
-        recorder_active = bool(
-            getattr(getattr(self.buffer, "recorder", None), "recording", False)
-        )
-        if recorder_active and not self._rec_session_active:
-            recorder = getattr(self.buffer, "recorder", None)
-            sess = getattr(recorder, "_session", None) if recorder is not None else None
-            self._begin_recording_session_locked(session_id=(id(sess) if sess is not None else None))
-
+    def _ingest_filtered_frames_locked(
+        self,
+        filtered: list[tuple[Any, Any, float, Optional[int]]],
+        now: float,
+        *,
+        recorder_active: bool,
+    ) -> Optional[float]:
         latest_acq_ts: Optional[float] = None
-        cal_end_mono = (
-            (self.calibrator._start_mono_s + self.calibrator.duration_s)
-            if self.calibrator.active
-            else None
-        )
         for eeg, tel, arrived, rec_idx in filtered:
+            if rec_idx is not None and not self._rec_session_active and self._sealed_rec_summary is None:
+                recorder = getattr(self.buffer, "recorder", None)
+                sess = getattr(recorder, "_session", None) if recorder is not None else None
+                self._begin_recording_session_locked(session_id=(id(sess) if sess is not None else None))
             st = self.guard.update(eeg, tel, arrived)
             ests = self.tracker.push_frame(
                 eeg, tel, arrived, recorded_sample_index=rec_idx, sample_clean=self.guard.last_sample_clean
@@ -914,6 +799,75 @@ class AlphaCalmTrainerPlugin(BaseViewerPlugin):
                         self._ratio_sum += float(ratio)
                         self._ratio_count += 1
                     self._calm_ema = 0.75 * self._calm_ema + 0.25 * raw_calm
+        return latest_acq_ts
+
+    def _drain_frames_locked(self, now: float, *, seal_recording: bool = False) -> int:
+        raw_sub = self._raw_sub
+        cur_gen = getattr(self.buffer, "source_generation", None) if self.buffer is not None else None
+        if cur_gen is not None and self._source_generation is not None and cur_gen != self._source_generation:
+            # Source generation changed (replay entry/exit or EOF continuity reset): reset DSP cleanly
+            self.tracker.reset()
+            self.guard.reset()
+            self._calm_ema = 0.0
+            self._streak_s = 0.0
+            self._signal_ok = True
+            self._hold_reason = "Warming up (0/500)…"
+            self._source_generation = cur_gen
+        elif self._source_generation is None and cur_gen is not None:
+            self._source_generation = cur_gen
+
+        sub_items = raw_sub.drain() if raw_sub is not None else []
+        tagged_items: list[tuple[Any, Any, float, Optional[int], Optional[int]]] = []
+        with self._tagged_lock:
+            while self._tagged_frames:
+                tagged_items.append(self._tagged_frames.popleft())
+
+        items_with_gen: list[tuple[Any, Any, float, Optional[int], Optional[int]]] = [
+            (it[0], it[1], it[2], it[3], it[4] if len(it) >= 5 else cur_gen)
+            for it in sub_items
+        ]
+        if tagged_items:
+            items_with_gen.extend(tagged_items)
+        if not items_with_gen:
+            if seal_recording and self._rec_session_active:
+                self._seal_recording_summary_locked()
+            return 0
+
+        filtered: list[tuple[Any, Any, float, Optional[int]]] = []
+        for eeg, tel, arrived, rec_idx, frame_gen in items_with_gen:
+            if cur_gen is not None and frame_gen is not None and frame_gen != cur_gen:
+                continue
+            filtered.append((eeg, tel, arrived, rec_idx))
+        if not filtered:
+            if seal_recording and self._rec_session_active:
+                self._seal_recording_summary_locked()
+            return 0
+
+        self._last_frame_mono_s = now
+        recorder_active = bool(
+            getattr(getattr(self.buffer, "recorder", None), "recording", False)
+        )
+        if recorder_active and not self._rec_session_active:
+            recorder = getattr(self.buffer, "recorder", None)
+            sess = getattr(recorder, "_session", None) if recorder is not None else None
+            self._begin_recording_session_locked(session_id=(id(sess) if sess is not None else None))
+
+        cal_end_mono = (
+            (self.calibrator._start_mono_s + self.calibrator.duration_s)
+            if self.calibrator.active
+            else None
+        )
+        if seal_recording and self._rec_session_active and getattr(self.buffer, "recorder", None) is not None:
+            rec_frames = [f for f in filtered if f[3] is not None]
+            post_frames = [f for f in filtered if f[3] is None]
+            ts_a = self._ingest_filtered_frames_locked(rec_frames, now, recorder_active=recorder_active)
+            self._seal_recording_summary_locked()
+            ts_b = self._ingest_filtered_frames_locked(post_frames, now, recorder_active=False)
+            latest_acq_ts = ts_b if ts_b is not None else ts_a
+        else:
+            latest_acq_ts = self._ingest_filtered_frames_locked(filtered, now, recorder_active=recorder_active)
+            if seal_recording and self._rec_session_active:
+                self._seal_recording_summary_locked()
 
         # Finalize calibration ONLY after draining all pending in-window frames!
         if self.calibrator.active and cal_end_mono is not None:
@@ -1085,30 +1039,34 @@ class AlphaCalmTrainerPlugin(BaseViewerPlugin):
             status_text=hold_reason,
         )
 
-    def _enrich_gteg_on_save(self, saved_path: Path) -> Path:
-        runner: Optional[Callable[[Optional[Path]], Optional[Path]]] = None
-        summary: Optional[dict[str, Any]] = None
-        rec_ctrl = getattr(self.viewer, "recording", None) if self.viewer is not None else None
-        cur_worker = getattr(rec_ctrl, "worker", None) if rec_ctrl is not None else None
+    def _on_recording_sealed(self, _reason: str = "") -> None:
+        flush_fn = getattr(self.buffer, "flush_raw_listeners", None) if self.buffer is not None else None
+        if callable(flush_fn):
+            try:
+                flush_fn(timeout=2.0)
+            except TypeError:
+                try:
+                    flush_fn()
+                except Exception:
+                    pass
+            except Exception:
+                pass
         with self._dsp_lock:
-            if self._unmount_enrich_runner is not None:
-                runner = self._unmount_enrich_runner
-                self._unmount_enrich_runner = None
-            elif self._unmount_summary_snapshot is not None:
-                summary = copy.deepcopy(self._unmount_summary_snapshot)
-                self._unmount_summary_snapshot = None
-            else:
-                self._drain_frames_locked(time.monotonic())
-                summary = self._build_summary_locked()
-                if cur_worker is not None:
-                    self._last_enriched_worker_id = id(cur_worker)
-            self._rec_session_active = False
-            self._rec_session_id = None
-        if runner is not None:
-            out = runner(saved_path)
-            return Path(out) if out is not None else Path(saved_path)
-        assert summary is not None
-        return enrich_gteg_manifest_key(saved_path, "alpha_calm_trainer", summary)
+            self._drain_frames_locked(time.monotonic(), seal_recording=True)
+
+    def _on_recording_settled(self, ok: bool) -> None:
+        recorder = getattr(self.buffer, "recorder", None) if self.buffer is not None else None
+        still_pending = bool(recorder is not None and getattr(recorder, "pending", False))
+        if bool(ok) or not still_pending:
+            with self._dsp_lock:
+                self._sealed_rec_summary = None
+
+    def _capture_recording_snapshot(self) -> Optional[dict[str, Any]]:
+        with self._dsp_lock:
+            self._drain_frames_locked(time.monotonic(), seal_recording=True)
+            if self._sealed_rec_summary is not None:
+                return copy.deepcopy(self._sealed_rec_summary)
+            return None
 
 
 PLUGIN_ENTRY = AlphaCalmTrainerPlugin

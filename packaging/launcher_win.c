@@ -1,4 +1,4 @@
-/* Native Windows x64 GUI launcher for Unicorn Viewer (GNCL-compliant thin launcher).
+/* Native Windows x64 GUI launcher for gtec-Unicorn Studio (GNCL-compliant thin launcher).
  *
  * Launches `.venv\Scripts\pythonw.exe <install_dir>\view_eeg.py ...` with working
  * directory set to the user's Documents folder (so relative outputs never land in
@@ -8,9 +8,9 @@
  * `scripts\setup_windows.ps1` while preserving ALL CLI arguments (e.g. `--simulate`).
  *
  * Build with MSVC x64:
- *   rc /fo packaging\unicorn_viewer.res packaging\unicorn_viewer.rc
- *   cl /nologo /O2 /W4 /DUNICODE /D_UNICODE /Fe:Unicorn-Viewer.exe ^
- *      packaging\launcher_win.c packaging\unicorn_viewer.res ^
+ *   rc /fo packaging\unicorn_studio.res packaging\unicorn_studio.rc
+ *   cl /nologo /O2 /W4 /DUNICODE /D_UNICODE /Fe:gtec-Unicorn-Studio.exe ^
+ *      packaging\launcher_win.c packaging\unicorn_studio.res ^
  *      user32.lib shell32.lib ole32.lib uuid.lib bcrypt.lib /link /SUBSYSTEM:WINDOWS
  */
 
@@ -319,13 +319,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     wchar_t exe_path[32768];
     DWORD len = GetModuleFileNameW(NULL, exe_path, (DWORD)(sizeof(exe_path) / sizeof(exe_path[0])));
     if (len == 0 || len >= (sizeof(exe_path) / sizeof(exe_path[0]))) {
-        MessageBoxW(NULL, L"Could not resolve Unicorn-Viewer.exe location.", L"Unicorn Viewer", MB_OK | MB_ICONERROR);
+        MessageBoxW(NULL, L"Could not resolve gtec-Unicorn-Studio.exe location.", L"gtec-Unicorn Studio", MB_OK | MB_ICONERROR);
         return 1;
     }
 
     wchar_t *slash = wcsrchr(exe_path, L'\\');
     if (!slash) {
-        MessageBoxW(NULL, L"Invalid Unicorn-Viewer.exe directory.", L"Unicorn Viewer", MB_OK | MB_ICONERROR);
+        MessageBoxW(NULL, L"Invalid gtec-Unicorn-Studio.exe directory.", L"gtec-Unicorn Studio", MB_OK | MB_ICONERROR);
         return 1;
     }
     *slash = L'\0';
@@ -358,8 +358,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     if (!file_exists_w(view_script)) {
         MessageBoxW(
             NULL,
-            L"Keep Unicorn-Viewer.exe in the project folder beside view_eeg.py and its Python environment.",
-            L"Unicorn Viewer could not start",
+            L"Keep gtec-Unicorn-Studio.exe in the project folder beside view_eeg.py and its Python environment.",
+            L"gtec-Unicorn Studio could not start",
             MB_OK | MB_ICONERROR
         );
         free(view_script);
@@ -398,11 +398,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
                   L"Run first-time setup now? This installs PySide6, gpype 4.2.0, and gtec-unicorn 2.0.0 "
                   L"directly from PyPI into .venv (g.tec Non-Commercial License, no Unicorn device license code required)."
                 : L"Python environment (.venv) is incomplete or out of date with requirements.txt.\n\n"
-                  L"Run setup now to reconcile dependencies and launch Unicorn Viewer?";
+                  L"Run setup now to reconcile dependencies and launch gtec-Unicorn Studio?";
             int choice = MessageBoxW(
                 NULL,
                 prompt_msg,
-                L"Unicorn Viewer — Setup",
+                L"gtec-Unicorn Studio — Setup",
                 MB_YESNO | MB_ICONINFORMATION
             );
             if (choice == IDYES) {
@@ -433,7 +433,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
                 NULL,
                 L"Python virtual environment (.venv\\Scripts\\pythonw.exe) is missing or incomplete.\n"
                 L"Run: python -m venv .venv && .venv\\Scripts\\python -m pip install -r requirements.txt",
-                L"Unicorn Viewer could not start",
+                L"gtec-Unicorn Studio could not start",
                 MB_OK | MB_ICONERROR
             );
         }
@@ -484,7 +484,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
         MessageBoxW(
             NULL,
             L"Failed to start Python from .venv\\Scripts\\. Try re-running scripts\\setup_windows.ps1.",
-            L"Unicorn Viewer could not start",
+            L"gtec-Unicorn Studio could not start",
             MB_OK | MB_ICONERROR
         );
         return 1;

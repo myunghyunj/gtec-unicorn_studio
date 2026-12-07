@@ -1,4 +1,4 @@
-"""Qt workspace for the Unicorn viewer, with nd2wsi-style controls, inspector, and plugin host."""
+"""Qt workspace for gtec-Unicorn Studio, with nd2wsi-style controls, inspector, and plugin host."""
 
 from __future__ import annotations
 
@@ -7,7 +7,43 @@ import sys
 from time import monotonic
 
 import numpy as np
-from PySide6.QtCore import QEvent, QSettings, QSignalBlocker, QSize, Qt, QTime, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QSettings as _RealQSettings,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    QTime,
+    QTimer,
+    Signal,
+)
+
+QSettings = _RealQSettings
+
+
+def _migrate_legacy_preferences(primary: _RealQSettings, legacy: _RealQSettings) -> bool:
+    """Copy legacy `Unicorn EEG Viewer` preferences once when `gtec-Unicorn Studio` settings are empty."""
+    if primary.allKeys():
+        return False
+    legacy_keys = legacy.allKeys()
+    if not legacy_keys:
+        return False
+    for key in legacy_keys:
+        primary.setValue(key, legacy.value(key))
+    primary.sync()
+    return True
+
+
+def _open_viewer_preferences() -> _RealQSettings:
+    prefs = QSettings("BiNEL", "gtec-Unicorn Studio")
+    if QSettings is _RealQSettings:
+        try:
+            if not prefs.allKeys():
+                legacy = _RealQSettings("BiNEL", "Unicorn EEG Viewer")
+                _migrate_legacy_preferences(prefs, legacy)
+        except Exception:
+            pass
+    return prefs
 from PySide6.QtGui import QAction, QFont, QKeySequence, QPalette
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -117,7 +153,7 @@ class ViewerWindow(QWidget):
         self.settings_dialog = None
         self.update_dialog = None
         self._update_session = UpdateCheckSession()
-        self.preferences = QSettings("BiNEL", "Unicorn EEG Viewer")
+        self.preferences = _open_viewer_preferences()
         saved_colors = self.preferences.value("spectrogram/matlabRgb", [])
         self.matlab_rgb = tuple(saved_colors) if valid_matlab_rgb(saved_colors) else ()
         self.epoch_seconds = max(2, round(args.epoch * self.fs)) / self.fs
@@ -199,7 +235,7 @@ class ViewerWindow(QWidget):
 
     def _init_window_geometry(self, window):
         window.setCentralWidget(self)
-        window.setWindowTitle("Unicorn EEG Viewer")
+        window.setWindowTitle("gtec-Unicorn Studio")
         use_content_window_title(window)
         window.installEventFilter(self)
         available = available_screen_geometry(window)

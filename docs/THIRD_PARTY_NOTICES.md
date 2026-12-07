@@ -4,7 +4,7 @@ This project's own source code is licensed under the MIT License (see [LICENSE](
 
 ## 1. g.tec g.Pype SDK and Unicorn Hybrid Black Driver (Not Redistributed)
 
-This repository is an independent, unofficial community project and is not affiliated with or endorsed by g.tec medical engineering GmbH. It contains original viewer, `.gteg` archive, DSP, and plugin SDK source code only—it does **not** bundle or redistribute g.tec vendor libraries.
+**gtec-Unicorn Studio** (`https://github.com/myunghyunj/gtec-unicorn_studio`) is an independent, unofficial community project and is not affiliated with or endorsed by g.tec medical engineering GmbH. It contains original studio/viewer, `.gteg` archive, DSP, and plugin SDK source code only—it does **not** bundle or redistribute g.tec vendor libraries.
 
 Users install `gpype` and `gtec-unicorn` directly from PyPI under g.tec's **Non-Commercial License (GNCL)**:
 - g.Pype v4.2.0 GNCL License: https://github.com/gtec-neurotechnology/gpype/blob/v4.2.0/LICENSE-GNCL.txt

@@ -1033,9 +1033,9 @@ def render_doodle_replay_mp4(
     def _encode_pass(use_vt: bool) -> dict[str, Any]:
         qapp = QApplication.instance()
         if qapp is None:
-            QCoreApplication.setApplicationName("Unicorn Viewer")
+            QCoreApplication.setApplicationName("gtec-Unicorn Studio")
             qapp = QApplication([])
-            QApplication.setApplicationDisplayName("Unicorn Viewer")
+            QApplication.setApplicationDisplayName("gtec-Unicorn Studio")
             QApplication.setFont(ui_font(13))
             QToolTip.setFont(ui_font(12))
 
@@ -1310,7 +1310,7 @@ def render_doodle_replay_mp4(
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Render a deterministic offscreen Unicorn EEG Viewer + Doodle Jump "
+            "Render a deterministic offscreen gtec-Unicorn Studio + Doodle Jump "
             "Qt UI replay MP4 and strict RFC-8259 session summary from a .gteg archive."
         )
     )
@@ -1318,7 +1318,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--gteg",
         type=Path,
         required=True,
-        help="Path to a Doodle Jump or Unicorn Viewer .gteg v1.0 archive.",
+        help="Path to a Doodle Jump or gtec-Unicorn Studio .gteg v1.0 archive.",
     )
     parser.add_argument(
         "--out-mp4",

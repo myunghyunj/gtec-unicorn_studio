@@ -1,4 +1,4 @@
-"""Modular Doodle Jump Neurofeedback plugin package for the Unicorn Hybrid Black EEG Viewer.
+"""Modular Doodle Jump Neurofeedback plugin package for gtec-Unicorn Studio.
 
 Uses lazy attribute resolution (`__getattr__`) so importing pure-Python submodules such as
 `plugins.doodle_jump.engine` or `plugins.doodle_jump.session_tape` never eagerly loads `PySide6`.

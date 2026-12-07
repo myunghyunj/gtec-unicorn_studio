@@ -27,10 +27,7 @@ for _cand in (_HERE.parents[2] / "src", _HERE.parents[2]):
 
 from gteg_format import sanitize_for_json  # noqa: E402
 
-if __package__:
-    from .engine import RingCalibrationResult, TrialRunSummary
-else:
-    from engine import RingCalibrationResult, TrialRunSummary  # type: ignore[no-redef]
+from .engine import RingCalibrationResult, TrialRunSummary  # noqa: E402
 
 
 _CSV_FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")

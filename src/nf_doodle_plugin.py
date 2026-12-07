@@ -144,7 +144,7 @@ def _resolve_no_clobber_path(path: Path) -> Path:
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Launch the Unicorn Hybrid Black EEG Viewer with the Doodle Jump "
+            "Launch gtec-Unicorn Studio with the Doodle Jump "
             "Neurofeedback plugin mounted (or replay a recorded .gteg session offline)."
         )
     )

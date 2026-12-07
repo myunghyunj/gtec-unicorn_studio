@@ -25,6 +25,10 @@ runs/
 *.mov
 
 # Compiled launcher binaries & release artifacts (rebuilt via scripts/ and packaging/)
+gtec-Unicorn-Studio.app/Contents/MacOS/
+gtec-Unicorn-Studio.app/Contents/_CodeSignature/
+gtec-Unicorn-Studio-Source.zip
+gtec-Unicorn-Studio.exe
 Unicorn-Viewer.app/Contents/MacOS/
 Unicorn-Viewer.app/Contents/_CodeSignature/
 Unicorn-Viewer-Source.zip
@@ -34,6 +38,7 @@ Unicorn-Viewer.exe
 *.sha256
 *.res
 *.obj
+packaging/UnicornStudio.ico
 packaging/UnicornViewer.ico
 
 # Local vendor examples, legacy scratch scripts & internal development logs

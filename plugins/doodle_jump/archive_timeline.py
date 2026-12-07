@@ -68,7 +68,6 @@ class _ArchiveTimeline:
         default_channel_mode: str = "oz",
         default_guard_mode: str = "dry_cap",
         default_sensitivity: str = "balanced",
-        default_snapshot_fn: Optional[Callable[[float], dict[str, Any]]] = None,
     ) -> None:
         self.session = session
         self.raw_eeg = session.raw_eeg
@@ -814,6 +813,7 @@ def make_doodle_unmount_enricher(
     game_manifest: dict[str, Any],
     *,
     on_enriched: Optional[Callable[[Path], None]] = None,
+    on_exhausted: Optional[Callable[[], None]] = None,
 ) -> Callable[[Optional[Path | str]], Optional[Path]]:
     """Create a thread-safe pure-Python one-shot enricher surviving unmount & save retries."""
     pay_p = copy.deepcopy(dict(payload))
@@ -821,6 +821,13 @@ def make_doodle_unmount_enricher(
     rc_ref = weakref.ref(rec_ctrl) if rec_ctrl is not None else None
     lock = threading.Lock()
     done = [False]
+
+    def _notify_exhausted() -> None:
+        if callable(on_exhausted):
+            try:
+                on_exhausted()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _cleanup() -> None:
         rc = rc_ref() if rc_ref is not None else None
@@ -840,9 +847,14 @@ def make_doodle_unmount_enricher(
                     pass
 
     def _cancel(*_a: Any) -> None:
+        just_exhausted = False
         with lock:
-            done[0] = True
+            if not done[0]:
+                done[0] = True
+                just_exhausted = True
         _cleanup()
+        if just_exhausted:
+            _notify_exhausted()
 
     def _on_settled(ok: bool) -> None:
         rc = rc_ref() if rc_ref is not None else None
@@ -857,6 +869,7 @@ def make_doodle_unmount_enricher(
                 return Path(saved_path) if saved_path is not None else None
             done[0] = True
         _cleanup()
+        _notify_exhausted()
         if saved_path is None:
             return None
         target = Path(saved_path)

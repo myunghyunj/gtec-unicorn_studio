@@ -587,7 +587,7 @@ class _PopoutWindow(QMainWindow):
         self._closing_for_dock = False
         self._in_close_event = False
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
-        self.setWindowTitle(f"{PLUGIN_NAME} — Unicorn Viewer")
+        self.setWindowTitle(f"{PLUGIN_NAME} — gtec-Unicorn Studio")
         self.resize(920, 760)
         apply_viewer_font(self)
         prepare_glass_window(self)

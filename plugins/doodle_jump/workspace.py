@@ -328,7 +328,10 @@ class DoodleJumpWorkspace(QWidget):
     def set_popout_state(self, popped_out: bool) -> None:
         self._is_popped_out = bool(popped_out)
         self.popout_button.setText("Dock In Viewer" if self._is_popped_out else "Pop Out")
-        self._sync_host_inspector_fold_state()
+        if self._is_popped_out:
+            release_host_inspector_fold(self._resolve_host_viewer(), self)
+        else:
+            self._sync_host_inspector_fold_state()
 
     def restore_host_inspector_if_needed(self) -> None:
         """Release Doodle's fold lease and restore the host `ViewerWindow` inspector if folded."""
@@ -336,15 +339,14 @@ class DoodleJumpWorkspace(QWidget):
 
     def _sync_host_inspector_fold_state(self) -> None:
         """Synchronize Doodle's fold state with the shared host `ViewerWindow` inspector lease."""
-        sync_host_inspector_fold(
-            self._resolve_host_viewer(),
-            self,
-            folded=bool(self._side_panels_folded and not self._is_popped_out),
-        )
-
-    def on_host_page_changed(self) -> None:
-        """Reconcile host inspector visibility whenever `ViewerWindow.pages` switches tabs."""
-        self._sync_host_inspector_fold_state()
+        if self._is_popped_out:
+            release_host_inspector_fold(self._resolve_host_viewer(), self)
+        else:
+            sync_host_inspector_fold(
+                self._resolve_host_viewer(),
+                self,
+                folded=bool(self._side_panels_folded),
+            )
 
     def set_side_panels_folded(self, folded: bool, *, sync_host_inspector: bool = True) -> None:
         """Fold (`True`) or unfold (`False`) Doodle's right sidebar and the host inspector column."""
@@ -787,8 +789,10 @@ class DoodleJumpWorkspace(QWidget):
         self.calibrate_button.setText("Calibrate (20 s)")
 
         timeline = _ArchiveTimeline(
-            sess, default_channel_mode=def_ch, default_guard_mode=def_g,
-            default_sensitivity=def_s, default_snapshot_fn=self.engine.snapshot,
+            sess,
+            default_channel_mode=def_ch,
+            default_guard_mode=def_g,
+            default_sensitivity=def_s,
         )
         self._unbind_host_replay()
         self._archive_timeline, self._replay_session, self._replay_states = timeline, sess, timeline.states

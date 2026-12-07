@@ -20,7 +20,7 @@ def validate_release_ref(ref: str, ref_name: str, version: str) -> None:
 
 
 def validate_assets(directory: Path, version: str) -> None:
-    prefix = f"unicorn-viewer-{version}-"
+    prefix = f"gtec-unicorn-studio-{version}-"
     payloads = {prefix + suffix for suffix in ("macos-arm64.dmg", "windows-x64-setup.exe", "windows-x64.zip")}
     expected = payloads | {name + ".sha256" for name in payloads}
     entries = list(directory.iterdir())

@@ -165,7 +165,7 @@ class ViewerTypographyTest(unittest.TestCase):
 
 class LauncherTypographyTest(unittest.TestCase):
     def test_launcher_uses_the_fonts_available_on_the_machine(self):
-        contents = Path(__file__).resolve().parents[1] / "Unicorn-Viewer.app" / "Contents"
+        contents = Path(__file__).resolve().parents[1] / "gtec-Unicorn-Studio.app" / "Contents"
         with (contents / "Info.plist").open("rb") as stream:
             info = plistlib.load(stream)
         self.assertNotIn("ATSApplicationFontsPath", info)

@@ -61,6 +61,7 @@ PULSE_OVERSHOOT_CUTOFF_RADIUS: float = 0.84
 PULSE_OVERSHOOT_CUTOFF_DWELL_S: float = 0.35
 
 RADIUS_EMA_ALPHA: float = 0.40
+_ZONE_BOUNDARY_EPS: float = 1e-12
 
 VALID_BOOST_MODES: tuple[str, ...] = ("pulse", "continuous")
 VALID_CAL_MODES: tuple[str, ...] = ("dual_20s", "quick_10s")
@@ -105,6 +106,10 @@ def compute_normalized_radius(
         return ANCHOR_LOW_RADIUS
     s = (math.log10(p) - math.log10(low)) / denom
     r = ANCHOR_LOW_RADIUS + _ANCHOR_SPAN_RADIUS * s
+    for boundary in (R_IN, R_OUT, ANCHOR_LOW_RADIUS, ANCHOR_HIGH_RADIUS):
+        if abs(r - boundary) <= _ZONE_BOUNDARY_EPS:
+            r = boundary
+            break
     return max(0.0, min(R_MAX, r))
 
 
@@ -122,9 +127,9 @@ def classify_ring_zone(radius_norm: float) -> str:
     if not isinstance(radius_norm, (int, float)) or isinstance(radius_norm, bool) or not math.isfinite(float(radius_norm)):
         return "under"
     r = float(radius_norm)
-    if r < R_IN:
+    if r < R_IN - _ZONE_BOUNDARY_EPS:
         return "under"
-    if r <= R_OUT:
+    if r <= R_OUT + _ZONE_BOUNDARY_EPS:
         return "in_ring"
     return "overshoot"
 
@@ -167,10 +172,19 @@ class RingCalibrationResult:
 class DualAnchorCalibrator:
     """Two-stage (`10 s` Eyes-Open + `10 s` Eyes-Closed) or Quick `10 s` personal calibrator."""
 
-    def __init__(self, *, stage_duration_s: float = DUAL_STAGE_DURATION_S) -> None:
-        if stage_duration_s <= 0.0 or not math.isfinite(stage_duration_s):
-            raise ValueError(f"stage_duration_s must be positive and finite, got {stage_duration_s}")
-        self._stage_duration_s = float(stage_duration_s)
+    def __init__(self, *, stage_duration_s: Optional[float] = None) -> None:
+        if stage_duration_s is not None:
+            if (
+                isinstance(stage_duration_s, bool)
+                or float(stage_duration_s) <= 0.0
+                or not math.isfinite(float(stage_duration_s))
+            ):
+                raise ValueError(f"stage_duration_s must be positive and finite, got {stage_duration_s}")
+            self._custom_stage_duration_s: Optional[float] = float(stage_duration_s)
+            self._stage_duration_s = float(stage_duration_s)
+        else:
+            self._custom_stage_duration_s = None
+            self._stage_duration_s = float(DUAL_STAGE_DURATION_S)
         self._active: bool = False
         self._cal_mode: str = "dual_20s"
         self._channel_mode: str = "oz"
@@ -243,6 +257,13 @@ class DualAnchorCalibrator:
         self._active = True
         self._channel_mode = channel_mode
         self._cal_mode = cal_mode
+        if self._custom_stage_duration_s is not None:
+            self._stage_duration_s = self._custom_stage_duration_s
+        else:
+            self._stage_duration_s = float(
+                QUICK_CAL_DURATION_S if cal_mode == "quick_10s" else DUAL_STAGE_DURATION_S
+            )
+        self._skip_initial_s = min(CAL_SKIP_INITIAL_S, 0.25 * self._stage_duration_s)
         self._stage = "low_anchor"
         self._stage_elapsed_s = 0.0
         self._last_mono_s = float(now_mono_s)
@@ -274,6 +295,12 @@ class DualAnchorCalibrator:
         """Advance clean-signal calibration clock and return `(progress_0_to_1, result_or_None)`."""
         if not self._active:
             return 0.0, None
+        if (
+            isinstance(now_mono_s, bool)
+            or not isinstance(now_mono_s, (int, float))
+            or not math.isfinite(float(now_mono_s))
+        ):
+            return self.overall_progress, None
         now = float(now_mono_s)
         dt = 0.0 if self._last_mono_s is None else max(0.0, min(0.5, now - self._last_mono_s))
         self._last_mono_s = now
@@ -313,8 +340,7 @@ class DualAnchorCalibrator:
 
         if self._cal_mode == "quick_10s":
             p_high_cand = p_low * QUICK_CAL_RATIO
-            used_floor = False
-            p_low_clean, p_high_clean, _ = sanitize_anchors(p_low, p_high_cand)
+            p_low_clean, p_high_clean, used_floor = sanitize_anchors(p_low, p_high_cand)
         else:
             if len(high_arr) >= MIN_STAGE_ESTIMATES:
                 # 80th percentile captures sustained eyes-closed alpha without single-spike bias
@@ -533,7 +559,7 @@ class AlphaRingRunnerEngine:
 
     @property
     def boost_active(self) -> bool:
-        return self._boost_active
+        return bool(self._boost_active and self._signal_ok)
 
     @property
     def current_speed_mps(self) -> float:
@@ -586,6 +612,19 @@ class AlphaRingRunnerEngine:
         cleaned = str(participant_id or "").strip()
         self._participant_id = cleaned if cleaned else "P1"
 
+    def clear_live_readings(self) -> None:
+        """Clear latest posterior readings, smoothed radius, and pending trigger dwell."""
+        self._latest_po7_uv2 = None
+        self._latest_oz_uv2 = None
+        self._latest_po8_uv2 = None
+        self._latest_alpha_uv2 = None
+        self._raw_radius_norm = ANCHOR_LOW_RADIUS
+        self._live_radius_norm = ANCHOR_LOW_RADIUS
+        self._has_alpha_reading = False
+        self._in_ring_dwell_s = 0.0
+        if not self.trial_running:
+            self._boost_active = False
+
     def set_channel_mode(self, mode: str) -> None:
         if mode not in VALID_CHANNEL_MODES:
             raise ValueError(f"channel_mode must be one of {VALID_CHANNEL_MODES}, got {mode!r}")
@@ -594,11 +633,13 @@ class AlphaRingRunnerEngine:
         self._channel_mode = mode
         low, high, cal = self._mode_anchors.get(mode, (DEFAULT_P_LOW_UV2, DEFAULT_P_HIGH_UV2, None))
         self._p_low_uv2, self._p_high_uv2, self._calibration = low, high, cal
-        self._has_alpha_reading = False
+        self.clear_live_readings()
 
     def set_boost_mode(self, mode: str) -> None:
         if mode not in VALID_BOOST_MODES:
             raise ValueError(f"boost_mode must be one of {VALID_BOOST_MODES}, got {mode!r}")
+        if self.trial_running and self._open_boost_start_s is not None:
+            self._close_open_boost_interval(self._elapsed_active_s)
         self._boost_mode = mode
         self._reset_pulse_mechanics()
 
@@ -607,6 +648,7 @@ class AlphaRingRunnerEngine:
         self._p_low_uv2, self._p_high_uv2 = low, high
         self._calibration = None
         self._mode_anchors[self._channel_mode] = (low, high, None)
+        self.clear_live_readings()
 
     def set_calibration(self, result: RingCalibrationResult) -> None:
         low, high, _ = sanitize_anchors(result.p_low_uv2, result.p_high_uv2)
@@ -614,7 +656,7 @@ class AlphaRingRunnerEngine:
         self._p_low_uv2, self._p_high_uv2 = low, high
         self._calibration = result
         self._mode_anchors[result.channel_mode] = (low, high, result)
-        self._has_alpha_reading = False
+        self.clear_live_readings()
 
     def reset_calibration_to_defaults(
         self,
@@ -628,7 +670,7 @@ class AlphaRingRunnerEngine:
         self._calibration = None
         for mode_key in VALID_CHANNEL_MODES:
             self._mode_anchors[mode_key] = (low, high, None)
-        self._has_alpha_reading = False
+        self.clear_live_readings()
 
     def set_calibrating(self, active: bool) -> None:
         if active:
@@ -791,12 +833,15 @@ class AlphaRingRunnerEngine:
 
     def apply_alpha_estimate(self, est: AlphaEstimate) -> Optional[float]:
         """Update posterior readings and smoothed concentric radius `r(t) in [0, 1]`."""
+        if not self._signal_ok:
+            return None
+        if not est.is_window_clean_for_mode(self._channel_mode):
+            return None
+
         self._latest_po7_uv2 = float(est.po7_uv2) if est.po7_valid and math.isfinite(est.po7_uv2) else None
         self._latest_oz_uv2 = float(est.oz_uv2) if est.oz_valid and math.isfinite(est.oz_uv2) else None
         self._latest_po8_uv2 = float(est.po8_uv2) if est.po8_valid and math.isfinite(est.po8_uv2) else None
 
-        if not est.is_valid_for_mode(self._channel_mode):
-            return None
         val = float(est.oz_uv2 if self._channel_mode == "oz" else est.composite_uv2)
         if not math.isfinite(val) or val < 0.0:
             return None
@@ -833,7 +878,7 @@ class AlphaRingRunnerEngine:
         if self._open_boost_start_s is not None:
             t0 = self._open_boost_start_s
             self._open_boost_start_s = None
-            if float(t_s) > t0 + 1e-6:
+            if float(t_s) > t0 + 1e-12:
                 self._boost_intervals.append((t0, float(t_s)))
 
     # --- 60 Hz Physics & Clock Step ---
@@ -872,7 +917,7 @@ class AlphaRingRunnerEngine:
 
         events: list[dict[str, Any]] = []
         cond_upper = (self._active_condition or self._phase).upper()
-        zone = self.current_zone
+        zone = self.current_zone if self._has_alpha_reading else "under"
         t_before = self._elapsed_active_s
         t_after = t_before + dt_eff
 
@@ -884,93 +929,137 @@ class AlphaRingRunnerEngine:
             self._overshoot_time_s += dt_eff
 
         if self._boost_mode == "pulse":
-            if self._pulse_remaining_s > 1e-9:
-                # Active dash pulse in flight — enforce overshoot cutoff if player saturates alpha
-                if self._live_radius_norm >= PULSE_OVERSHOOT_CUTOFF_RADIUS:
-                    self._overshoot_during_pulse_s += dt_eff
-                else:
-                    self._overshoot_during_pulse_s = max(0.0, self._overshoot_during_pulse_s - dt_eff)
-
-                if self._overshoot_during_pulse_s >= PULSE_OVERSHOOT_CUTOFF_DWELL_S:
-                    self._pulse_remaining_s = 0.0
-                    self._cooldown_remaining_s = PULSE_COOLDOWN_S
-                    self._overshoot_during_pulse_s = 0.0
-                    self._requires_reentry_below_rout = True
-                    self._boost_active = False
-                    self._close_open_boost_interval(t_after)
-                    self._distance_m += BASE_SPEED_MPS * dt_eff
-                    self._current_speed_mps = BASE_SPEED_MPS
-                    events.append(
-                        self._make_event(
-                            "BOOST_OVERSHOOT_CUTOFF",
-                            condition=cond_upper,
-                            mono_s=mono_s,
-                            recorded_sample_index=recorded_sample_index,
-                            detail=f"t_trial_s={t_after:.2f} r={self._live_radius_norm:.3f}",
+            t_cur = t_before
+            dt_rem = dt_eff
+            while dt_rem > 1e-12:
+                if self._pulse_remaining_s > 1e-12:
+                    # Active dash pulse in flight — enforce exact sub-step overshoot cutoff
+                    if self._has_alpha_reading and self._live_radius_norm >= PULSE_OVERSHOOT_CUTOFF_RADIUS:
+                        time_to_cutoff = max(
+                            0.0,
+                            PULSE_OVERSHOOT_CUTOFF_DWELL_S - self._overshoot_during_pulse_s,
                         )
-                    )
-                else:
-                    pulse_dt = min(dt_eff, self._pulse_remaining_s)
-                    rest_dt = dt_eff - pulse_dt
-                    self._pulse_remaining_s -= pulse_dt
-                    self._boost_time_s += pulse_dt
-                    self._distance_m += BOOST_SPEED_MPS * pulse_dt + BASE_SPEED_MPS * rest_dt
-                    if self._pulse_remaining_s <= 1e-9:
-                        self._pulse_remaining_s = 0.0
-                        self._cooldown_remaining_s = max(0.0, PULSE_COOLDOWN_S - rest_dt)
-                        self._boost_active = False
-                        self._current_speed_mps = BASE_SPEED_MPS
-                        self._close_open_boost_interval(t_before + pulse_dt)
-                    else:
-                        self._boost_active = True
-                        self._current_speed_mps = BOOST_SPEED_MPS
-            else:
-                if self._live_radius_norm <= R_OUT:
-                    self._requires_reentry_below_rout = False
-                self._cooldown_remaining_s = max(0.0, self._cooldown_remaining_s - dt_eff)
+                        sub_dt = min(dt_rem, self._pulse_remaining_s, time_to_cutoff)
+                        self._overshoot_during_pulse_s += sub_dt
+                        self._pulse_remaining_s -= sub_dt
+                        self._boost_time_s += sub_dt
+                        self._distance_m += BOOST_SPEED_MPS * sub_dt
+                        t_cur += sub_dt
+                        dt_rem -= sub_dt
 
-                if (
-                    zone == "in_ring"
-                    and not self._requires_reentry_below_rout
-                    and self._cooldown_remaining_s <= 1e-9
-                ):
-                    self._in_ring_dwell_s += dt_eff
-                    if self._in_ring_dwell_s >= PULSE_TRIGGER_DWELL_S:
-                        self._in_ring_dwell_s = 0.0
-                        self._overshoot_during_pulse_s = 0.0
-                        self._pulse_remaining_s = PULSE_DURATION_S
-                        self._boost_pulse_count += 1
-                        self._boost_active = True
-                        self._current_speed_mps = BOOST_SPEED_MPS
-                        self._open_boost_interval(t_after)
-                        self._boost_time_s += dt_eff
-                        self._distance_m += BOOST_SPEED_MPS * dt_eff
-                        events.append(
-                            self._make_event(
-                                "BOOST_PULSE",
-                                condition=cond_upper,
-                                mono_s=mono_s,
-                                recorded_sample_index=recorded_sample_index,
-                                detail=(
-                                    f"pulse={self._boost_pulse_count} t_trial_s={t_after:.2f} "
-                                    f"r={self._live_radius_norm:.3f}"
-                                ),
+                        if self._overshoot_during_pulse_s >= PULSE_OVERSHOOT_CUTOFF_DWELL_S - 1e-12:
+                            self._pulse_remaining_s = 0.0
+                            self._cooldown_remaining_s = PULSE_COOLDOWN_S
+                            self._overshoot_during_pulse_s = 0.0
+                            self._requires_reentry_below_rout = True
+                            self._boost_active = False
+                            self._current_speed_mps = BASE_SPEED_MPS
+                            self._close_open_boost_interval(t_cur)
+                            events.append(
+                                self._make_event(
+                                    "BOOST_OVERSHOOT_CUTOFF",
+                                    condition=cond_upper,
+                                    mono_s=mono_s,
+                                    recorded_sample_index=recorded_sample_index,
+                                    detail=f"t_trial_s={t_cur:.2f} r={self._live_radius_norm:.3f}",
+                                )
                             )
-                        )
+                        elif self._pulse_remaining_s <= 1e-12:
+                            self._pulse_remaining_s = 0.0
+                            self._overshoot_during_pulse_s = 0.0
+                            self._cooldown_remaining_s = PULSE_COOLDOWN_S
+                            self._boost_active = False
+                            self._current_speed_mps = BASE_SPEED_MPS
+                            self._close_open_boost_interval(t_cur)
+                        else:
+                            self._boost_active = True
+                            self._current_speed_mps = BOOST_SPEED_MPS
                     else:
-                        self._boost_active = False
-                        self._current_speed_mps = BASE_SPEED_MPS
-                        self._distance_m += BASE_SPEED_MPS * dt_eff
-                else:
+                        sub_dt = min(dt_rem, self._pulse_remaining_s)
+                        self._overshoot_during_pulse_s = max(0.0, self._overshoot_during_pulse_s - sub_dt)
+                        self._pulse_remaining_s -= sub_dt
+                        self._boost_time_s += sub_dt
+                        self._distance_m += BOOST_SPEED_MPS * sub_dt
+                        t_cur += sub_dt
+                        dt_rem -= sub_dt
+                        if self._pulse_remaining_s <= 1e-12:
+                            self._pulse_remaining_s = 0.0
+                            self._overshoot_during_pulse_s = 0.0
+                            self._cooldown_remaining_s = PULSE_COOLDOWN_S
+                            self._boost_active = False
+                            self._current_speed_mps = BASE_SPEED_MPS
+                            self._close_open_boost_interval(t_cur)
+                        else:
+                            self._boost_active = True
+                            self._current_speed_mps = BOOST_SPEED_MPS
+                elif self._cooldown_remaining_s > 1e-12:
+                    if self._has_alpha_reading and self._live_radius_norm <= R_OUT + _ZONE_BOUNDARY_EPS:
+                        self._requires_reentry_below_rout = False
                     if zone != "in_ring":
                         self._in_ring_dwell_s = 0.0
+                    sub_dt = min(dt_rem, self._cooldown_remaining_s)
+                    self._cooldown_remaining_s -= sub_dt
+                    if self._cooldown_remaining_s <= 1e-12:
+                        self._cooldown_remaining_s = 0.0
+                    self._distance_m += BASE_SPEED_MPS * sub_dt
                     self._boost_active = False
                     self._current_speed_mps = BASE_SPEED_MPS
-                    self._distance_m += BASE_SPEED_MPS * dt_eff
+                    t_cur += sub_dt
+                    dt_rem -= sub_dt
+                else:
+                    if self._has_alpha_reading and self._live_radius_norm <= R_OUT + _ZONE_BOUNDARY_EPS:
+                        self._requires_reentry_below_rout = False
+                    if self._has_alpha_reading and zone == "in_ring" and not self._requires_reentry_below_rout:
+                        needed_dwell = max(0.0, PULSE_TRIGGER_DWELL_S - self._in_ring_dwell_s)
+                        sub_dt = min(dt_rem, needed_dwell)
+                        self._in_ring_dwell_s += sub_dt
+                        self._distance_m += BASE_SPEED_MPS * sub_dt
+                        t_cur += sub_dt
+                        dt_rem -= sub_dt
+                        if self._in_ring_dwell_s >= PULSE_TRIGGER_DWELL_S - 1e-12:
+                            if self._target_duration_s - t_cur > 1e-9:
+                                self._in_ring_dwell_s = 0.0
+                                self._overshoot_during_pulse_s = 0.0
+                                self._pulse_remaining_s = PULSE_DURATION_S
+                                self._boost_pulse_count += 1
+                                self._boost_active = True
+                                self._current_speed_mps = BOOST_SPEED_MPS
+                                self._open_boost_interval(t_cur)
+                                events.append(
+                                    self._make_event(
+                                        "BOOST_PULSE",
+                                        condition=cond_upper,
+                                        mono_s=mono_s,
+                                        recorded_sample_index=recorded_sample_index,
+                                        detail=(
+                                            f"pulse={self._boost_pulse_count} t_trial_s={t_cur:.2f} "
+                                            f"r={self._live_radius_norm:.3f}"
+                                        ),
+                                    )
+                                )
+                            else:
+                                # Trial completes at this exact boundary; avoid 0-duration phantom pulse
+                                self._distance_m += BASE_SPEED_MPS * dt_rem
+                                t_cur += dt_rem
+                                dt_rem = 0.0
+                                self._boost_active = False
+                                self._current_speed_mps = BASE_SPEED_MPS
+                                break
+                        else:
+                            self._boost_active = False
+                            self._current_speed_mps = BASE_SPEED_MPS
+                    else:
+                        if zone != "in_ring":
+                            self._in_ring_dwell_s = 0.0
+                        self._distance_m += BASE_SPEED_MPS * dt_rem
+                        self._boost_active = False
+                        self._current_speed_mps = BASE_SPEED_MPS
+                        t_cur += dt_rem
+                        dt_rem = 0.0
         else:
             # Continuous sweet-spot boost mode
-            in_sweet_spot = zone == "in_ring"
-            if in_sweet_spot and not self._boost_active:
+            in_sweet_spot = bool(self._has_alpha_reading and zone == "in_ring")
+            if in_sweet_spot and not self._boost_active and (self._target_duration_s - t_before > 1e-9):
                 self._boost_active = True
                 self._boost_pulse_count += 1
                 self._open_boost_interval(t_before)
@@ -1076,8 +1165,8 @@ class AlphaRingRunnerEngine:
             "alpha_uv2": self._latest_alpha_uv2,
             "raw_radius_norm": self._raw_radius_norm,
             "live_radius_norm": self._live_radius_norm,
-            "zone": self.current_zone,
-            "boost_active": self._boost_active,
+            "zone": self.current_zone if self._has_alpha_reading else "under",
+            "boost_active": self.boost_active,
             "pulse_remaining_s": self._pulse_remaining_s,
             "cooldown_remaining_s": self._cooldown_remaining_s,
             "speed_mps": self._current_speed_mps,

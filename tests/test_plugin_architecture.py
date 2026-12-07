@@ -49,7 +49,7 @@ import view_eeg
 def _ensure_qapp() -> QApplication:
     app = QApplication.instance()
     if app is None:
-        QCoreApplication.setApplicationName("Unicorn Viewer")
+        QCoreApplication.setApplicationName("gtec-Unicorn Studio")
         app = QApplication([])
     return app  # type: ignore[return-value]
 

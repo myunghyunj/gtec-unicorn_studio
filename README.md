@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/logo.png" alt="Unicorn EEG Monitor logo" width="150" />
+  <img src="assets/logo.png" alt="gtec-Unicorn Studio logo" width="150" />
 </p>
 
-<h1 align="center">Unicorn EEG Monitor</h1>
+<h1 align="center">gtec-Unicorn Studio</h1>
 
 <p align="center">
-  Cross-platform 8-channel 250 Hz EEG monitor, lossless <code>.gteg</code> recorder/replay tool, and Python plugin SDK for the g.tec Unicorn Hybrid Black — works with live Bluetooth hardware or built-in simulation.
+  Cross-platform 8-channel 250 Hz EEG studio, lossless <code>.gteg</code> recorder/replay tool, and Python plugin SDK for the g.tec Unicorn Hybrid Black — works with live Bluetooth hardware or built-in simulation.
 </p>
 
 <p align="center">
@@ -25,16 +25,16 @@
 
 ## Quick start
 
-Download the latest release from [GitHub Releases](https://github.com/myunghyunj/gtec_unicorn-viewer/releases):
-- **macOS (Apple Silicon, macOS 14+):** `unicorn-viewer-<version>-macos-arm64.dmg` — open the DMG, drag **Unicorn-Viewer.app** to `Applications`, eject the DMG, and open the app (first launch sets up Python dependencies in your user Library and requires an internet connection).
-- **Windows (64-bit Windows 10/11):** `unicorn-viewer-<version>-windows-x64-setup.exe` or portable `.zip` — launch `Unicorn-Viewer.exe` (first launch installs PyPI packages into `.venv`).
+Download the latest release from [GitHub Releases](https://github.com/myunghyunj/gtec-unicorn_studio/releases):
+- **macOS (Apple Silicon, macOS 14+):** `gtec-unicorn-studio-<version>-macos-arm64.dmg` — open the DMG, drag **gtec-Unicorn-Studio.app** to `Applications`, eject the DMG, and open the app (first launch sets up Python dependencies in your user Library using `uv` or `Python 3.10–3.14` and requires an internet connection).
+- **Windows (64-bit Windows 10/11):** `gtec-unicorn-studio-<version>-windows-x64-setup.exe` or portable `gtec-unicorn-studio-<version>-windows-x64.zip` — launch `gtec-Unicorn-Studio.exe` (first launch installs PyPI packages into `.venv` using `uv` or `Python 3.10–3.14`).
 
 Or run from source (`Python 3.10–3.14`):
 
 ```sh
 # macOS
 python3 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt
-./Unicorn-Viewer.command --simulate
+./gtec-Unicorn-Studio.command --simulate
 ```
 
 ```powershell
@@ -61,8 +61,8 @@ Drop `--simulate` to connect to a powered-on Unicorn Hybrid Black headset (see [
 
 ```text
 ├── view_eeg.py              # Main entry point (adds src/ to sys.path)
-├── Unicorn-Viewer.{app,command,bat}  # Native macOS & Windows launchers
-├── src/                     # Core viewer UI, DSP, streaming, .gteg archive & hardware-check modules
+├── gtec-Unicorn-Studio.{app,command,bat}  # Native macOS & Windows launchers
+├── src/                     # Core studio UI, DSP, streaming, .gteg archive & hardware-check modules
 ├── plugins/                 # Built-in & drop-in plugins (doodle_jump/, alpha_ring_runner/, alpha_bar_trainer.py)
 ├── docs/                    # Guides, architecture specs & preview screenshots
 ├── packaging/               # macOS .dmg, Windows .exe / NSIS installer & icon builders
@@ -73,4 +73,4 @@ Drop `--simulate` to connect to a powered-on Unicorn Hybrid Black headset (see [
 
 ## License
 
-Monitor, archive, DSP, plugin SDK, and launcher source code is released under the [MIT License](LICENSE). `gpype 4.2.0` and `gtec-unicorn 2.0.0` are installed directly from PyPI by the user under g.tec’s [Non-Commercial License (GNCL)](https://github.com/gtec-neurotechnology/gpype/blob/v4.2.0/LICENSE-GNCL.txt) and are never redistributed in releases. See [Third-Party Notices](docs/THIRD_PARTY_NOTICES.md) for full attributions.
+Studio, archive, DSP, plugin SDK, and launcher source code is released under the [MIT License](LICENSE). `gpype 4.2.0` and `gtec-unicorn 2.0.0` are installed directly from PyPI by the user under g.tec’s [Non-Commercial License (GNCL)](https://github.com/gtec-neurotechnology/gpype/blob/v4.2.0/LICENSE-GNCL.txt) and are never redistributed in releases. See [Third-Party Notices](docs/THIRD_PARTY_NOTICES.md) for full attributions.

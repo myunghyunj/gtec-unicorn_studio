@@ -16,6 +16,7 @@ _ENGINE_EXPORTS = frozenset({
     "AlphaRingRunnerEngine",
     "BASE_SPEED_MPS",
     "BOOST_SPEED_MPS",
+    "CAL_SKIP_INITIAL_S",
     "DEFAULT_P_HIGH_UV2",
     "DEFAULT_P_LOW_UV2",
     "DUAL_STAGE_DURATION_S",
@@ -50,10 +51,13 @@ _ENGINE_EXPORTS = frozenset({
 _SPECTROGRAM_EXPORTS = frozenset({
     "ALPHA_FMAX_HZ",
     "ALPHA_FMIN_HZ",
+    "DEFAULT_SPAN_S",
+    "PSD_DB_FLOOR",
     "PulseSpectrogramBuffer",
     "SPEC_FMAX_HZ",
     "SPEC_FMIN_HZ",
     "SPEC_HOP_SAMPLES",
+    "SPEC_OVERLAP",
     "SPEC_WIN_SAMPLES",
     "SpectrogramSnapshot",
 })
@@ -75,6 +79,7 @@ _WIDGET_EXPORTS = frozenset({
     "ConcentricRingWidget",
     "PairedComparisonChartWidget",
     "PulseSpectrogramWidget",
+    "REPLAY_BADGE_TEXT",
     "RunnerTrackWidget",
 })
 

@@ -506,9 +506,10 @@ def discover_plugin_catalog(
     user_dirs: list[Path] = []
     if env_dirs is None and PLUGIN_DIRS_ENV not in os.environ:
         try:
-            cand_user_dir = Path.home() / "Documents" / "Unicorn EEG Monitor" / "plugins"
-            if cand_user_dir.is_dir():
-                user_dirs.append(cand_user_dir)
+            for folder_name in ("gtec-Unicorn Studio", "Unicorn EEG Monitor"):
+                cand_user_dir = Path.home() / "Documents" / folder_name / "plugins"
+                if cand_user_dir.is_dir():
+                    user_dirs.append(cand_user_dir)
         except OSError:
             pass
     search_roots = normalize_dir_inputs(

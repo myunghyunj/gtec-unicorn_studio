@@ -87,6 +87,10 @@ class UpdatesColormapAndThirdAuditTests(unittest.TestCase):
         self.assertIn("40 ms timer", items[0]["detail"])
         self.assertFalse(any("deadbeef" in it["title"] for it in items))
 
+        self.assertEqual(eeg_updates.REPOSITORY, "myunghyunj/gtec-unicorn_studio")
+        self.assertEqual(eeg_updates.APP_DISPLAY_NAME, "gtec-Unicorn Studio")
+        self.assertEqual(eeg_updates.PACKAGE_NAME, "gtec-unicorn-studio")
+
         sample_releases = [
             {
                 "tag_name": "v1.1.0",
@@ -95,27 +99,27 @@ class UpdatesColormapAndThirdAuditTests(unittest.TestCase):
                 "body": notes_md,
                 "assets": [
                     {
-                        "name": "unicorn-viewer-1.1.0-macos-arm64.dmg",
+                        "name": "gtec-unicorn-studio-1.1.0-macos-arm64.dmg",
                         "state": "uploaded",
                         "browser_download_url": (
                             f"https://github.com/{eeg_updates.REPOSITORY}/releases/download/"
-                            "v1.1.0/unicorn-viewer-1.1.0-macos-arm64.dmg"
+                            "v1.1.0/gtec-unicorn-studio-1.1.0-macos-arm64.dmg"
                         ),
                     },
                     {
-                        "name": "unicorn-viewer-1.1.0-windows-x64-setup.exe",
+                        "name": "gtec-unicorn-studio-1.1.0-windows-x64-setup.exe",
                         "state": "uploaded",
                         "browser_download_url": (
                             f"https://github.com/{eeg_updates.REPOSITORY}/releases/download/"
-                            "v1.1.0/unicorn-viewer-1.1.0-windows-x64-setup.exe"
+                            "v1.1.0/gtec-unicorn-studio-1.1.0-windows-x64-setup.exe"
                         ),
                     },
                     {
-                        "name": "unicorn-viewer-1.1.0-windows-x64.zip",
+                        "name": "gtec-unicorn-studio-1.1.0-windows-x64.zip",
                         "state": "uploaded",
                         "browser_download_url": (
                             f"https://github.com/{eeg_updates.REPOSITORY}/releases/download/"
-                            "v1.1.0/unicorn-viewer-1.1.0-windows-x64.zip"
+                            "v1.1.0/gtec-unicorn-studio-1.1.0-windows-x64.zip"
                         ),
                     },
                 ],
@@ -126,8 +130,33 @@ class UpdatesColormapAndThirdAuditTests(unittest.TestCase):
             sample_releases, platform_name="darwin", machine="arm64", current_version="1.0.0"
         )
         assert mac_offer is not None
-        self.assertEqual(mac_offer["asset_name"], "unicorn-viewer-1.1.0-macos-arm64.dmg")
+        self.assertEqual(mac_offer["asset_name"], "gtec-unicorn-studio-1.1.0-macos-arm64.dmg")
         self.assertEqual(len(mac_offer["release_notes"]), 5)
+
+        # Historical pre-rename `unicorn-viewer-*` assets on the renamed repo remain recognized too
+        legacy_releases = [
+            {
+                "tag_name": "v1.1.1",
+                "draft": False,
+                "prerelease": False,
+                "body": notes_md,
+                "assets": [
+                    {
+                        "name": "unicorn-viewer-1.1.1-macos-arm64.dmg",
+                        "state": "uploaded",
+                        "browser_download_url": (
+                            f"https://github.com/{eeg_updates.REPOSITORY}/releases/download/"
+                            "v1.1.1/unicorn-viewer-1.1.1-macos-arm64.dmg"
+                        ),
+                    }
+                ],
+            }
+        ]
+        legacy_mac = eeg_updates.select_release_asset(
+            legacy_releases, platform_name="darwin", machine="arm64", current_version="1.0.0"
+        )
+        assert legacy_mac is not None
+        self.assertEqual(legacy_mac["asset_name"], "unicorn-viewer-1.1.1-macos-arm64.dmg")
 
         # Intel Mac never receives an Apple Silicon arm64 DMG
         intel_mac = eeg_updates.select_release_asset(
@@ -140,9 +169,9 @@ class UpdatesColormapAndThirdAuditTests(unittest.TestCase):
             sample_releases, platform_name="win32", machine="AMD64", current_version="1.0.0"
         )
         assert win_offer is not None
-        self.assertEqual(win_offer["asset_name"], "unicorn-viewer-1.1.0-windows-x64-setup.exe")
+        self.assertEqual(win_offer["asset_name"], "gtec-unicorn-studio-1.1.0-windows-x64-setup.exe")
 
-        for name in ("unicorn-viewer-1.0.0-windows-x64.zip", "unicorn-viewer-1.1.0-macos-arm64.dmg"):
+        for name in ("gtec-unicorn-studio-1.0.0-windows-x64.zip", "gtec-unicorn-studio-1.1.0-macos-arm64.dmg"):
             release = {**sample_releases[0], "assets": [{"name": name, "state": "uploaded",
                        "browser_download_url": f"https://github.com/{eeg_updates.REPOSITORY}/releases/download/v1.1.0/{name}"}]}
             self.assertIsNone(eeg_updates.select_release_asset(
@@ -175,19 +204,19 @@ class UpdatesColormapAndThirdAuditTests(unittest.TestCase):
                 ),
                 "assets": [
                     {
-                        "name": "unicorn-viewer-1.2.0-macos-arm64.dmg",
+                        "name": "gtec-unicorn-studio-1.2.0-macos-arm64.dmg",
                         "state": "uploaded",
                         "browser_download_url": (
                             f"https://github.com/{eeg_updates.REPOSITORY}/releases/download/"
-                            "v1.2.0/unicorn-viewer-1.2.0-macos-arm64.dmg"
+                            "v1.2.0/gtec-unicorn-studio-1.2.0-macos-arm64.dmg"
                         ),
                     },
                     {
-                        "name": "unicorn-viewer-1.2.0-windows-x64-setup.exe",
+                        "name": "gtec-unicorn-studio-1.2.0-windows-x64-setup.exe",
                         "state": "uploaded",
                         "browser_download_url": (
                             f"https://github.com/{eeg_updates.REPOSITORY}/releases/download/"
-                            "v1.2.0/unicorn-viewer-1.2.0-windows-x64-setup.exe"
+                            "v1.2.0/gtec-unicorn-studio-1.2.0-windows-x64-setup.exe"
                         ),
                     },
                 ],

@@ -55,8 +55,8 @@ static int run_viewer(const char *bundle_exe, int argc, char **argv) {
         strlcat(python, "/.venv/bin/python", sizeof(python)) >= sizeof(python)) return -1;
 #endif
 
-    char bundle_option[sizeof("unicorn_viewer_bundle=") + PATH_MAX];
-    snprintf(bundle_option, sizeof(bundle_option), "unicorn_viewer_bundle=%s", bundle_exe);
+    char bundle_option[sizeof("unicorn_studio_bundle=") + PATH_MAX];
+    snprintf(bundle_option, sizeof(bundle_option), "unicorn_studio_bundle=%s", bundle_exe);
     char **args = calloc((size_t)argc + 5, sizeof(*args));
     if (!args) return -1;
     args[0] = python;
@@ -92,16 +92,16 @@ int main(int argc, char **argv) {
     }
 #ifdef UNICORN_PACKAGED
     const char *message = result == -4
-        ? "Dependency setup failed. Check your internet connection and install uv or Python 3.12, then reopen Unicorn Viewer. Setup details are in ~/Library/Application Support/Unicorn Viewer/setup.log."
-        : "The application is missing required files or could not launch Python. Copy Unicorn-Viewer.app again from the disk image.";
+        ? "Dependency setup failed. Check your internet connection and install uv or Python 3.12, then reopen gtec-Unicorn Studio. Setup details are in ~/Library/Application Support/gtec-Unicorn Studio/setup.log."
+        : "The application is missing required files or could not launch Python. Copy gtec-Unicorn-Studio.app again from the disk image.";
 #else
     const char *message = "Keep this development launcher in the project folder beside view_eeg.py and its Python environment.";
-    if (result == -2) message = "Copy the source project to a writable folder and run Unicorn-Viewer.command.";
-    if (result == -3) message = "Run Unicorn-Viewer.command once to install the development environment, then reopen the app.";
+    if (result == -2) message = "Copy the source project to a writable folder and run gtec-Unicorn-Studio.command.";
+    if (result == -3) message = "Run gtec-Unicorn-Studio.command once to install the development environment, then reopen the app.";
 #endif
-    fprintf(stderr, "Unicorn Viewer could not start: %s\n", message);
+    fprintf(stderr, "gtec-Unicorn Studio could not start: %s\n", message);
     if (argc == 1) {
-        const char *dialog = "on run argv\ndisplay alert \"Unicorn Viewer could not start\" message (item 1 of argv) as critical\nend run";
+        const char *dialog = "on run argv\ndisplay alert \"gtec-Unicorn Studio could not start\" message (item 1 of argv) as critical\nend run";
         execl("/usr/bin/osascript", "osascript", "-e", dialog, message, (char *)NULL);
     }
     return 1;

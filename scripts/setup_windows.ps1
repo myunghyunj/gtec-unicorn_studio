@@ -88,7 +88,7 @@ if ((Test-Path $VenvPython) -and (Test-Path $StampFile)) {
 }
 
 if (-not $StampMatches) {
-    Write-Host "=== Unicorn Viewer — Windows First-Time Setup ===" -ForegroundColor Cyan
+    Write-Host "=== gtec-Unicorn Studio — Windows First-Time Setup ===" -ForegroundColor Cyan
     Write-Host "Installing Python dependencies directly from PyPI into .venv."
     Write-Host "Note: gpype 4.2.0 and gtec-unicorn 2.0.0 are governed by g.tec's Non-Commercial License (GNCL)."
     Write-Host "No separate Unicorn Hybrid Black device license code is required."
@@ -167,7 +167,7 @@ if ($Launch) {
     }
 
     $UserWorkDir = Resolve-UserWorkDir
-    $Exe = Join-Path $RepoRoot "Unicorn-Viewer.exe"
+    $Exe = Join-Path $RepoRoot "gtec-Unicorn-Studio.exe"
     if (Test-Path $Exe) {
         if ($LaunchArgs.Count -gt 0) {
             $QuotedArgs = ($LaunchArgs | ForEach-Object { Format-Win32Arg $_ }) -join " "

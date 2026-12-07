@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reusable Zero-Import Lazy Plugin SDK for the Unicorn Hybrid Black EEG Viewer.
+"""Reusable Zero-Import Lazy Plugin SDK for gtec-Unicorn Studio (g.tec Unicorn Hybrid Black).
 
 Top-level imports are 100% pure Python stdlib (`0` `PySide6`, `0` `scipy`, `0` `numpy`
 imports at module load) so catalog discovery (`PluginMetadata`, `normalize_plugin_id`,
@@ -262,10 +262,15 @@ class _HostInspectorFoldController:
     def __init__(self, viewer: Any) -> None:
         self._viewer_ref = weakref.ref(viewer)
         self._folded_pages: weakref.WeakSet[Any] = weakref.WeakSet()
+        self._manual_overrides: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
         insp_btn = getattr(viewer, "inspector_button", None)
-        init_open = bool(insp_btn.isChecked()) if insp_btn is not None and callable(getattr(insp_btn, "isChecked", None)) else True
+        init_open = (
+            bool(insp_btn.isChecked())
+            if insp_btn is not None and callable(getattr(insp_btn, "isChecked", None))
+            else True
+        )
         self._user_wants_inspector_open: bool = init_open
-        self._suppressed_by_fold: bool = False
+        self._showing_folded_page: bool = False
         self._programmatic_toggle: bool = False
         if insp_btn is not None and hasattr(insp_btn, "toggled"):
             try:
@@ -279,11 +284,29 @@ class _HostInspectorFoldController:
             except Exception:
                 pass
 
+    def _active_page(self) -> Any:
+        viewer = self._viewer_ref()
+        if viewer is None:
+            return None
+        pages = getattr(viewer, "pages", None)
+        return (
+            pages.currentWidget()
+            if pages is not None and callable(getattr(pages, "currentWidget", None))
+            else None
+        )
+
     def _on_inspector_button_toggled(self, checked: bool) -> None:
         if self._programmatic_toggle:
             return
-        self._user_wants_inspector_open = bool(checked)
-        self._suppressed_by_fold = False
+        want_open = bool(checked)
+        active_page = self._active_page()
+        if active_page is not None and active_page in self._folded_pages:
+            self._manual_overrides[active_page] = want_open
+            self._showing_folded_page = True
+        else:
+            self._user_wants_inspector_open = want_open
+            self._showing_folded_page = False
+            self._manual_overrides.clear()
 
     def _on_host_page_changed(self, _index: int = 0) -> None:
         self.reconcile()
@@ -300,14 +323,18 @@ class _HostInspectorFoldController:
     def set_page_folded(self, page_widget: Any, folded: bool) -> None:
         if page_widget is None:
             return
+        prev_override = self._manual_overrides.pop(page_widget, None)
         if folded:
             self._folded_pages.add(page_widget)
         else:
+            if prev_override is True and page_widget is self._active_page():
+                self._user_wants_inspector_open = True
             self._folded_pages.discard(page_widget)
         self.reconcile()
 
     def release_page(self, page_widget: Any) -> None:
         if page_widget is not None:
+            self._manual_overrides.pop(page_widget, None)
             self._folded_pages.discard(page_widget)
         self.reconcile()
 
@@ -316,24 +343,24 @@ class _HostInspectorFoldController:
         if viewer is None:
             return
         insp_btn = getattr(viewer, "inspector_button", None)
-        if insp_btn is None or not callable(getattr(insp_btn, "setChecked", None)) or not callable(getattr(insp_btn, "isChecked", None)):
+        if (
+            insp_btn is None
+            or not callable(getattr(insp_btn, "setChecked", None))
+            or not callable(getattr(insp_btn, "isChecked", None))
+        ):
             return
-        pages = getattr(viewer, "pages", None)
-        active_page = pages.currentWidget() if pages is not None and callable(getattr(pages, "currentWidget", None)) else None
-        should_fold = bool(
-            active_page is not None
-            and active_page in self._folded_pages
-            and not bool(getattr(active_page, "is_popped_out", False))
-        )
-        if should_fold:
-            if not self._suppressed_by_fold:
+        active_page = self._active_page()
+        if active_page is not None and active_page in self._folded_pages:
+            if not self._showing_folded_page:
                 self._user_wants_inspector_open = bool(insp_btn.isChecked())
-                self._suppressed_by_fold = True
-                if self._user_wants_inspector_open:
-                    self._set_button_checked(insp_btn, False)
-        elif self._suppressed_by_fold:
-            self._suppressed_by_fold = False
+                self._showing_folded_page = True
+            target_open = bool(self._manual_overrides.get(active_page, False))
+            self._set_button_checked(insp_btn, target_open)
+        elif self._showing_folded_page:
+            self._showing_folded_page = False
             self._set_button_checked(insp_btn, self._user_wants_inspector_open)
+        else:
+            self._user_wants_inspector_open = bool(insp_btn.isChecked())
 
 
 def _get_host_inspector_fold_controller(viewer: Any) -> Optional[_HostInspectorFoldController]:
@@ -431,12 +458,14 @@ def _ensure_stream_and_gteg_exports() -> None:
             self, buffer: Any = None, *, frame_size: int = 10, fs_hz: float = 250.0,
             span_seconds: float = 20.0,
             on_frame: Optional[Callable[[np.ndarray, np.ndarray, float, Optional[int]], None]] = None,
+            tag_fn: Optional[Callable[[np.ndarray, np.ndarray, float, Optional[int]], Iterable[Any]]] = None,
         ) -> None:
             eff_fs = float(fs_hz) if math.isfinite(float(fs_hz)) and float(fs_hz) > 0.0 else 250.0
             eff_frame = max(1, int(frame_size)) if not isinstance(frame_size, bool) else 10
             eff_span = max(1.0, float(span_seconds)) if math.isfinite(float(span_seconds)) else 20.0
             self._queue: queue.Queue[Any] = queue.Queue(maxsize=max(512, int(math.ceil(eff_span * eff_fs / eff_frame))))
             self._on_frame = on_frame
+            self._tag_fn = tag_fn
             self._buffer, self._mode, self._active = None, "", False
             self._orig_fn = self._wrapper_fn = None
             self._received_frames = self._dropped_frames = 0
@@ -465,7 +494,14 @@ def _ensure_stream_and_gteg_exports() -> None:
             arr_raw = float(arrival_mono_s)
             arr_safe = arr_raw if math.isfinite(arr_raw) else time.monotonic()
             rec_idx = int(recorded_sample_index) if recorded_sample_index is not None and not isinstance(recorded_sample_index, bool) else None
-            item = (eeg_copy, tel_copy, arr_safe, rec_idx)
+            base_item = (eeg_copy, tel_copy, arr_safe, rec_idx)
+            if self._tag_fn is not None:
+                try:
+                    item: tuple[Any, ...] = (*base_item, *tuple(self._tag_fn(eeg_copy, tel_copy, arr_safe, rec_idx)))
+                except Exception:
+                    item = base_item
+            else:
+                item = base_item
             try:
                 self._queue.put_nowait(item)
             except queue.Full:
@@ -643,21 +679,44 @@ def _ensure_stream_and_gteg_exports() -> None:
             )
             return Path(gteg_path)
 
+    _NO_SNAPSHOT = object()
+
     class RecordingEnricherSubscription:
-        """Reusable `.gteg` post-save worker hook with `recordingStarted` & `settled` callbacks."""
+        """Reusable `.gteg` post-save worker hook with unmount/retry-safe snapshot capture."""
 
         def __init__(
-            self, recording_ctrl: Any = None, *, buffer: Any = None,
-            enricher: Optional[Callable[[Path], Optional[Path]]] = None,
+            self,
+            recording_ctrl: Any = None,
+            *,
+            buffer: Any = None,
+            enricher: Optional[Callable[..., Optional[Path]]] = None,
             on_started: Optional[Callable[[Path, float], None]] = None,
             on_settled: Optional[Callable[[bool], None]] = None,
+            on_sealed: Optional[Callable[[str], None]] = None,
+            snapshot_provider: Optional[Callable[[], Any]] = None,
+            snapshot_enricher: Optional[Callable[[Path, Any], Optional[Path]]] = None,
         ) -> None:
-            self._enricher, self._on_started, self._on_settled = enricher, on_started, on_settled
+            import threading
+
+            self._lock = threading.RLock()
+            self._has_snapshot_mode = snapshot_provider is not None
+            self._snapshot_provider = snapshot_provider
+            self._snapshot_enricher: Optional[Callable[[Path, Any], Optional[Path]]] = (
+                snapshot_enricher
+                if snapshot_enricher is not None
+                else (enricher if snapshot_provider is not None else None)
+            )
+            self._enricher = None if snapshot_provider is not None else enricher
+            self._on_started, self._on_settled, self._on_sealed = on_started, on_settled, on_sealed
             self._recording_ctrl: Any = None
+            self._rc_ref: Any = None
             self._buffer: Any = None
             self._active: bool = False
             self._allow_inflight_enrich: bool = False
-            self._used_native_enricher = self._started_connected = self._settled_connected = False
+            self._captured_snapshot: Any = _NO_SNAPSHOT
+            self._enriched_worker_ref: Any = None
+            self._used_native_enricher = False
+            self._started_connected = self._settled_connected = self._sealed_connected = False
             self._orig_start = self._orig_stop = self._wrapped_start = self._wrapped_stop = None
             if recording_ctrl is not None or buffer is not None:
                 self.attach(recording_ctrl, buffer=buffer)
@@ -666,34 +725,193 @@ def _ensure_stream_and_gteg_exports() -> None:
         def attached(self) -> bool:
             return self._active and (self._recording_ctrl is not None or self._orig_stop is not None)
 
-        def _invoke_started(self, path: Any, start_mono_s: float) -> None:
-            if self._active and self._on_started is not None:
+        def _get_rc(self) -> Any:
+            if self._recording_ctrl is not None:
+                return self._recording_ctrl
+            return self._rc_ref() if self._rc_ref is not None else None
+
+        def _is_worker_enriched(self, worker: Any) -> bool:
+            if worker is None or self._enriched_worker_ref is None:
+                return False
+            if callable(self._enriched_worker_ref):
+                return self._enriched_worker_ref() is worker
+            return self._enriched_worker_ref is worker
+
+        def _mark_worker_enriched(self, worker: Any) -> None:
+            if worker is None:
+                self._enriched_worker_ref = None
+                return
+            try:
+                self._enriched_worker_ref = weakref.ref(worker)
+            except TypeError:
+                self._enriched_worker_ref = worker
+
+        def _cleanup_unmount_hooks(self) -> None:
+            with self._lock:
+                rc = self._get_rc()
+                used_native = self._used_native_enricher
+                started_conn = self._started_connected
+                settled_conn = self._settled_connected
+                self._used_native_enricher = False
+                self._started_connected = False
+                self._settled_connected = False
+                self._rc_ref = None
+                self._snapshot_enricher = None
+                self._enricher = None
+            if rc is None:
+                return
+            if used_native:
+                unreg_fn = getattr(rc, "unregister_post_save_enricher", None)
+                if callable(unreg_fn):
+                    try:
+                        unreg_fn(self._invoke_enricher)
+                    except Exception:
+                        pass
+            if started_conn and hasattr(rc, "recordingStarted"):
                 try:
-                    self._on_started(Path(path), float(start_mono_s))
+                    rc.recordingStarted.disconnect(self._invoke_started)
+                except Exception:
+                    pass
+            if settled_conn and hasattr(rc, "settled"):
+                try:
+                    rc.settled.disconnect(self._invoke_settled)
+                except Exception:
+                    pass
+
+        def _invoke_started(self, path: Any, start_mono_s: float) -> None:
+            cb: Optional[Callable[[Path, float], None]] = None
+            should_cleanup = False
+            with self._lock:
+                if self._active:
+                    self._captured_snapshot = _NO_SNAPSHOT
+                    self._enriched_worker_ref = None
+                    cb = self._on_started
+                else:
+                    self._allow_inflight_enrich = False
+                    self._captured_snapshot = _NO_SNAPSHOT
+                    self._enriched_worker_ref = None
+                    should_cleanup = True
+            if should_cleanup:
+                self._cleanup_unmount_hooks()
+                return
+            if cb is not None:
+                try:
+                    cb(Path(path), float(start_mono_s))
+                except Exception:
+                    pass
+
+        def _invoke_sealed(self, reason: Any = "") -> None:
+            cb: Optional[Callable[[str], None]] = None
+            with self._lock:
+                if self._active:
+                    cb = self._on_sealed
+            if cb is not None:
+                try:
+                    cb(str(reason))
                 except Exception:
                     pass
 
         def _invoke_settled(self, ok: bool) -> None:
-            if self._active and self._on_settled is not None:
+            cb: Optional[Callable[[bool], None]] = None
+            should_cleanup = False
+            with self._lock:
+                if self._active:
+                    self._captured_snapshot = _NO_SNAPSHOT
+                    self._enriched_worker_ref = None
+                    cb = self._on_settled
+                else:
+                    rc = self._get_rc()
+                    rec = getattr(rc, "recorder", None) if rc is not None else None
+                    still_pending = bool(rec is not None and getattr(rec, "pending", False))
+                    if bool(ok) or not still_pending:
+                        self._allow_inflight_enrich = False
+                        self._captured_snapshot = _NO_SNAPSHOT
+                        self._enriched_worker_ref = None
+                        should_cleanup = True
+            if should_cleanup:
+                self._cleanup_unmount_hooks()
+                return
+            if cb is not None:
                 try:
-                    self._on_settled(bool(ok))
+                    cb(bool(ok))
                 except Exception:
                     pass
 
         def _invoke_enricher(self, saved_path: Optional[Path]) -> Optional[Path]:
-            if not (self._active or self._allow_inflight_enrich):
-                return saved_path
-            self._allow_inflight_enrich = False
-            if saved_path is None or self._enricher is None:
-                return saved_path
-            out = self._enricher(Path(saved_path))
-            return Path(out) if out is not None else Path(saved_path)
+            rc = self._get_rc()
+            cur_worker = getattr(rc, "worker", None) if rc is not None else None
+            fn_snap: Optional[Callable[[Path, Any], Optional[Path]]] = None
+            fn_classic: Optional[Callable[..., Optional[Path]]] = None
+            snap: Any = _NO_SNAPSHOT
+            should_cleanup = False
+
+            with self._lock:
+                if not (self._active or self._allow_inflight_enrich):
+                    return saved_path
+                if self._is_worker_enriched(cur_worker):
+                    return saved_path
+                if saved_path is None:
+                    if not self._active:
+                        rec = getattr(rc, "recorder", None) if rc is not None else None
+                        if not bool(rec is not None and getattr(rec, "pending", False)):
+                            self._allow_inflight_enrich = False
+                            self._captured_snapshot = _NO_SNAPSHOT
+                            should_cleanup = True
+                    if should_cleanup:
+                        pass
+                    else:
+                        return None
+                elif self._has_snapshot_mode:
+                    if not Path(saved_path).is_file():
+                        if not self._active:
+                            self._allow_inflight_enrich = False
+                            self._captured_snapshot = _NO_SNAPSHOT
+                            should_cleanup = True
+                    else:
+                        if self._captured_snapshot is not _NO_SNAPSHOT:
+                            snap = self._captured_snapshot
+                            self._captured_snapshot = _NO_SNAPSHOT
+                        elif self._snapshot_provider is not None:
+                            raw_snap = self._snapshot_provider()
+                            snap = copy.deepcopy(raw_snap) if raw_snap is not None else None
+                        else:
+                            return Path(saved_path)
+                        fn_snap = self._snapshot_enricher
+                        self._mark_worker_enriched(cur_worker)
+                        if not self._active:
+                            self._allow_inflight_enrich = False
+                            should_cleanup = True
+                else:
+                    fn_classic = self._enricher
+                    self._mark_worker_enriched(cur_worker)
+                    if not self._active:
+                        self._allow_inflight_enrich = False
+                        should_cleanup = True
+
+            if should_cleanup:
+                self._cleanup_unmount_hooks()
+            if saved_path is None:
+                return None
+            target = Path(saved_path)
+            if self._has_snapshot_mode:
+                if fn_snap is None or snap is None or snap is _NO_SNAPSHOT or not target.is_file():
+                    return target
+                out = fn_snap(target, snap)
+                return Path(out) if out is not None else target
+            if fn_classic is None:
+                return target
+            out = fn_classic(target)
+            return Path(out) if out is not None else target
 
         def attach(self, recording_ctrl: Any, *, buffer: Any = None) -> RecordingEnricherSubscription:
             if self.attached:
                 self.detach()
-            self._recording_ctrl, self._buffer, self._active = recording_ctrl, buffer, True
-            self._allow_inflight_enrich = False
+            with self._lock:
+                self._recording_ctrl, self._buffer, self._active = recording_ctrl, buffer, True
+                self._rc_ref = weakref.ref(recording_ctrl) if recording_ctrl is not None else None
+                self._allow_inflight_enrich = False
+                self._captured_snapshot = _NO_SNAPSHOT
+                self._enriched_worker_ref = None
 
             reg_fn = getattr(recording_ctrl, "register_post_save_enricher", None) if recording_ctrl is not None else None
             if callable(reg_fn):
@@ -705,6 +923,12 @@ def _ensure_stream_and_gteg_exports() -> None:
                         self._started_connected = True
                     except Exception:
                         self._started_connected = False
+                if hasattr(recording_ctrl, "recordingSealed"):
+                    try:
+                        recording_ctrl.recordingSealed.connect(self._invoke_sealed)
+                        self._sealed_connected = True
+                    except Exception:
+                        self._sealed_connected = False
             else:
                 recorder = getattr(buffer, "recorder", None) if buffer is not None else getattr(recording_ctrl, "recorder", None)
                 if recorder is not None and callable(getattr(recorder, "stop", None)):
@@ -721,7 +945,7 @@ def _ensure_stream_and_gteg_exports() -> None:
 
                     def _w_stop(path: Any = None, *, overwrite: bool = False, **kwargs: Any) -> Optional[Path]:
                         saved = orig_stop(path=path, overwrite=overwrite, **kwargs)
-                        return self._invoke_enricher(saved) if self._active else saved
+                        return self._invoke_enricher(saved) if (self._active or self._allow_inflight_enrich) else saved
 
                     self._wrapped_start, self._wrapped_stop = _w_start, _w_stop
                     recorder.start, recorder.stop = _w_start, _w_stop
@@ -735,37 +959,98 @@ def _ensure_stream_and_gteg_exports() -> None:
             return self
 
         def detach(self) -> None:
-            rc, buf = self._recording_ctrl, self._buffer
-            used_native, started_conn, settled_conn = self._used_native_enricher, self._started_connected, self._settled_connected
-            orig_start, orig_stop, w_start, w_stop = self._orig_start, self._orig_stop, self._wrapped_start, self._wrapped_stop
-            self._allow_inflight_enrich = bool(rc is not None and getattr(rc, "worker", None) is not None)
-            self._active = self._used_native_enricher = self._started_connected = self._settled_connected = False
-            self._recording_ctrl = self._buffer = self._orig_start = self._orig_stop = self._wrapped_start = self._wrapped_stop = None
+            with self._lock:
+                if not self._active and self._recording_ctrl is None and self._orig_stop is None:
+                    return
+                rc, buf = self._recording_ctrl, self._buffer
+                sealed_conn = self._sealed_connected
+                self._sealed_connected = False
+                orig_start, orig_stop = self._orig_start, self._orig_stop
+                w_start, w_stop = self._wrapped_start, self._wrapped_stop
+                self._orig_start = self._orig_stop = self._wrapped_start = self._wrapped_stop = None
 
-            if used_native and rc is not None:
-                unreg_fn = getattr(rc, "unregister_post_save_enricher", None)
-                if callable(unreg_fn):
+            recorder = (
+                getattr(buf, "recorder", None)
+                if buf is not None
+                else (getattr(rc, "recorder", None) if rc is not None else None)
+            )
+            cur_worker = getattr(rc, "worker", None) if rc is not None else None
+            save_inflight = bool(cur_worker is not None)
+            rec_pending = bool(
+                recorder is not None
+                and (getattr(recorder, "recording", False) or getattr(recorder, "pending", False))
+            )
+            if (save_inflight or rec_pending) and buf is not None:
+                flush_fn = getattr(buf, "flush_raw_listeners", None)
+                if callable(flush_fn):
                     try:
-                        unreg_fn(self._invoke_enricher)
+                        flush_fn(timeout=2.0)
+                    except TypeError:
+                        try:
+                            flush_fn()
+                        except Exception:
+                            pass
                     except Exception:
                         pass
-            if started_conn and rc is not None and hasattr(rc, "recordingStarted"):
+
+            with self._lock:
+                cur_worker_now = getattr(rc, "worker", None) if rc is not None else None
+                already_enriched = self._is_worker_enriched(cur_worker_now)
+                retain_post_unmount = False
+                if (save_inflight or rec_pending) and not already_enriched:
+                    if self._has_snapshot_mode:
+                        if self._captured_snapshot is _NO_SNAPSHOT and self._snapshot_provider is not None:
+                            try:
+                                raw_snap = self._snapshot_provider()
+                            except Exception:
+                                raw_snap = None
+                            if raw_snap is not None:
+                                self._captured_snapshot = copy.deepcopy(raw_snap)
+                                retain_post_unmount = True
+                        elif self._captured_snapshot is not _NO_SNAPSHOT:
+                            retain_post_unmount = True
+                    elif save_inflight and self._enricher is not None:
+                        retain_post_unmount = True
+
+                self._active = False
+                self._allow_inflight_enrich = retain_post_unmount
+                self._recording_ctrl = None
+                self._buffer = None
+                self._snapshot_provider = None
+                self._on_started = None
+                self._on_settled = None
+                self._on_sealed = None
+                used_native = self._used_native_enricher
+
+            if sealed_conn and rc is not None and hasattr(rc, "recordingSealed"):
                 try:
-                    rc.recordingStarted.disconnect(self._invoke_started)
+                    rc.recordingSealed.disconnect(self._invoke_sealed)
                 except Exception:
                     pass
-            if settled_conn and rc is not None and hasattr(rc, "settled"):
-                try:
-                    rc.settled.disconnect(self._invoke_settled)
-                except Exception:
-                    pass
+
             if orig_start is not None or orig_stop is not None:
-                recorder = getattr(buf, "recorder", None) if buf is not None else getattr(rc, "recorder", None)
                 if recorder is not None:
                     if orig_start is not None and getattr(recorder, "start", None) is w_start:
                         recorder.start = orig_start
                     if orig_stop is not None and getattr(recorder, "stop", None) is w_stop:
-                        recorder.stop = orig_stop
+                        if retain_post_unmount and not used_native:
+                            def _deferred_stop(path: Any = None, *, overwrite: bool = False, **kw: Any) -> Optional[Path]:
+                                try:
+                                    saved = orig_stop(path=path, overwrite=overwrite, **kw)
+                                except TypeError as exc:
+                                    if "end_reason" not in str(exc):
+                                        raise
+                                    saved = orig_stop(path=path, overwrite=overwrite)
+                                if getattr(recorder, "stop", None) is _deferred_stop:
+                                    recorder.stop = orig_stop
+                                return self._invoke_enricher(saved)
+
+                            recorder.stop = _deferred_stop
+                        else:
+                            recorder.stop = orig_stop
+
+            if not retain_post_unmount:
+                self._cleanup_unmount_hooks()
 
     globals()["RawFrameItem"] = RawFrameItem
     globals()["RawStreamSubscription"] = RawStreamSubscription
@@ -777,9 +1062,13 @@ def _ensure_qt_exports() -> None:
     if "BaseViewerPlugin" in globals():
         return
     if sys.platform == "darwin" and not os.environ.get("QT_PLUGIN_PATH"):
-        mirror_plugins = _SDK_DIR / "qt_plugins_mirror" / "plugins"
-        if mirror_plugins.is_dir():
-            os.environ["QT_PLUGIN_PATH"] = str(mirror_plugins)
+        for mirror_plugins in (
+            _REPO_ROOT / "qt_plugins_mirror" / "plugins",
+            _SDK_DIR / "qt_plugins_mirror" / "plugins",
+        ):
+            if mirror_plugins.is_dir():
+                os.environ["QT_PLUGIN_PATH"] = str(mirror_plugins)
+                break
 
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtGui import QAction
@@ -791,7 +1080,7 @@ def _ensure_qt_exports() -> None:
 
     @runtime_checkable
     class ViewerPlugin(Protocol):
-        """Runtime-checkable structural interface implemented by all Unicorn Viewer plugins."""
+        """Runtime-checkable structural interface implemented by all gtec-Unicorn Studio plugins."""
 
         plugin_id: str
         name: str
@@ -846,21 +1135,39 @@ def _ensure_qt_exports() -> None:
         def subscribe_raw_stream(
             self, *, frame_size: int = 10, fs_hz: float = 250.0, span_seconds: float = 20.0,
             on_frame: Optional[Callable[..., None]] = None,
+            tag_fn: Optional[Callable[..., Iterable[Any]]] = None,
         ) -> Any:
             sub = RawStreamSubscription(
-                self.buffer, frame_size=frame_size, fs_hz=fs_hz, span_seconds=span_seconds, on_frame=on_frame,
+                self.buffer,
+                frame_size=frame_size,
+                fs_hz=fs_hz,
+                span_seconds=span_seconds,
+                on_frame=on_frame,
+                tag_fn=tag_fn,
             )
             self._subscriptions.append(sub)
             return sub
 
         def subscribe_recording_enricher(
-            self, enricher: Optional[Callable[[Path], Optional[Path]]] = None, *,
+            self,
+            enricher: Optional[Callable[..., Optional[Path]]] = None,
+            *,
             on_started: Optional[Callable[[Path, float], None]] = None,
             on_settled: Optional[Callable[[bool], None]] = None,
+            on_sealed: Optional[Callable[[str], None]] = None,
+            snapshot_provider: Optional[Callable[[], Any]] = None,
+            snapshot_enricher: Optional[Callable[[Path, Any], Optional[Path]]] = None,
         ) -> Any:
             rec_ctrl = getattr(self.viewer, "recording", None) if self.viewer is not None else None
             sub = RecordingEnricherSubscription(
-                rec_ctrl, buffer=self.buffer, enricher=enricher, on_started=on_started, on_settled=on_settled,
+                rec_ctrl,
+                buffer=self.buffer,
+                enricher=enricher,
+                on_started=on_started,
+                on_settled=on_settled,
+                on_sealed=on_sealed,
+                snapshot_provider=snapshot_provider,
+                snapshot_enricher=snapshot_enricher,
             )
             self._subscriptions.append(sub)
             return sub
@@ -948,7 +1255,11 @@ def _ensure_qt_exports() -> None:
                     if isinstance(v, (RawStreamSubscription, RecordingEnricherSubscription))
                 ]
                 self._subscriptions.clear()
-                for sub in all_subs:
+                ordered_subs = sorted(
+                    all_subs,
+                    key=lambda s: 0 if isinstance(s, RecordingEnricherSubscription) else 1,
+                )
+                for sub in ordered_subs:
                     if id(sub) not in seen_subs:
                         seen_subs.add(id(sub))
                         try:

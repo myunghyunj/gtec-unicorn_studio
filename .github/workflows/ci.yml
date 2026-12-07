@@ -32,7 +32,8 @@ jobs:
           .venv/bin/python scripts/check_release_version.py
           uv build --wheel --out-dir "$RUNNER_TEMP/wheels"
           uv pip install --python .venv/bin/python --no-deps "$RUNNER_TEMP"/wheels/*.whl
-          .venv/bin/python -I -c "import view_eeg; from plugins.doodle_jump import plugin, workspace; from plugins.alpha_ring_runner import engine, experiment_store, spectrogram_buffer; from importlib.metadata import version; from eeg_updates import installed_version; assert installed_version() == version('unicorn-eeg-viewer')"
+          .venv/bin/python -I -c "import view_eeg; from plugins.doodle_jump import plugin, workspace; from plugins.alpha_ring_runner import engine, experiment_store, spectrogram_buffer; from importlib.metadata import version; from eeg_updates import installed_version; assert installed_version() == version('gtec-unicorn-studio')"
+          .venv/bin/gtec-unicorn-studio --help
           .venv/bin/unicorn-viewer --help
 
       - name: Verify ffmpeg and ffprobe for deterministic .mp4 replay tests
@@ -43,14 +44,14 @@ jobs:
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
 
-      - name: Build and verify Unicorn-Viewer.app Mach-O launcher (arm64, minos 14.0) & macOS .dmg
+      - name: Build and verify gtec-Unicorn-Studio.app Mach-O launcher (arm64, minos 14.0) & macOS .dmg
         run: |
           chmod +x ./scripts/build_macos_app.sh ./scripts/setup_macos.command ./packaging/build_macos_dmg.sh
           ./scripts/build_macos_app.sh
           ./packaging/build_macos_dmg.sh dist/macos
-          ARCHS="$(lipo -archs Unicorn-Viewer.app/Contents/MacOS/UnicornViewer)"
+          ARCHS="$(lipo -archs gtec-Unicorn-Studio.app/Contents/MacOS/UnicornStudio)"
           test "$ARCHS" = "arm64"
-          MINOS="$(vtool -show-build Unicorn-Viewer.app/Contents/MacOS/UnicornViewer | awk '$1 == "minos" { print $2; exit }')"
+          MINOS="$(vtool -show-build gtec-Unicorn-Studio.app/Contents/MacOS/UnicornStudio | awk '$1 == "minos" { print $2; exit }')"
           test "$MINOS" = "14.0"
           (cd dist/macos && shasum -a 256 -c *.dmg.sha256)
           ./scripts/smoke_macos_distribution.sh dist/macos/*.dmg
@@ -85,7 +86,7 @@ jobs:
       - name: Upload macOS .dmg artifact
         uses: actions/upload-artifact@v4
         with:
-          name: unicorn-viewer-macos-arm64-dmg
+          name: gtec-unicorn-studio-macos-arm64-dmg
           path: |
             dist/macos/*.dmg
             dist/macos/*.dmg.sha256
@@ -177,11 +178,11 @@ jobs:
             Write-Output "$actual  $($artifact.Name)"
           }
 
-          # Smoke-test Unicorn-Viewer.exe directly from the extracted release .zip layout
-          $smokeRoot = Join-Path $env:RUNNER_TEMP "unicorn-viewer-win-smoke"
+          # Smoke-test gtec-Unicorn-Studio.exe directly from the extracted release .zip layout
+          $smokeRoot = Join-Path $env:RUNNER_TEMP "gtec-unicorn-studio-win-smoke"
           if (Test-Path $smokeRoot) { Remove-Item -Recurse -Force $smokeRoot }
           Expand-Archive -Path $zipFiles[0].FullName -DestinationPath $smokeRoot -Force
-          $extractedDir = Join-Path $smokeRoot "Unicorn-Viewer"
+          $extractedDir = Join-Path $smokeRoot "gtec-Unicorn-Studio"
           New-Item -ItemType Junction -Path (Join-Path $extractedDir ".venv") -Target (Resolve-Path ".venv").Path | Out-Null
           $reqSha = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $extractedDir "requirements.txt")).Hash.ToLowerInvariant()
           [System.IO.File]::WriteAllText(
@@ -192,8 +193,8 @@ jobs:
           try {
             .venv/Scripts/python.exe -I -W error::ResourceWarning scripts/smoke_installed_payload.py "$extractedDir"
             if ($LASTEXITCODE -ne 0) { throw "Extracted Windows payload smoke test failed" }
-            $proc = Start-Process -FilePath (Join-Path $extractedDir "Unicorn-Viewer.exe") -ArgumentList "--help" -PassThru -Wait
-            if ($proc.ExitCode -ne 0) { throw "Unicorn-Viewer.exe --help exited with $($proc.ExitCode)" }
+            $proc = Start-Process -FilePath (Join-Path $extractedDir "gtec-Unicorn-Studio.exe") -ArgumentList "--help" -PassThru -Wait
+            if ($proc.ExitCode -ne 0) { throw "gtec-Unicorn-Studio.exe --help exited with $($proc.ExitCode)" }
           } finally {
             cmd /c rmdir (Join-Path $extractedDir ".venv") 2>$null | Out-Null
             Remove-Item -Recurse -Force $smokeRoot -ErrorAction SilentlyContinue
@@ -203,7 +204,7 @@ jobs:
       - name: Upload Windows .zip & -setup.exe artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: unicorn-viewer-windows-x64
+          name: gtec-unicorn-studio-windows-x64
           path: |
             dist/windows/*.zip
             dist/windows/*.zip.sha256

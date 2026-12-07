@@ -1788,7 +1788,7 @@ class ViewEegRestartAndTeardownTest(unittest.TestCase):
             self.assertTrue(marker.is_file())
 
             # F24: Windows stage-only payload includes all 11 documentation preview PNGs and passes audit
-            clean_stage = tmp / "Unicorn-Viewer"
+            clean_stage = tmp / "gtec-Unicorn-Studio"
             build_windows.stage_payload(clean_stage, exe_path=None)
             self.assertTrue((clean_stage / "docs" / "previews" / "raw-traces-window-dark.png").is_file())
             self.assertTrue((clean_stage / "docs" / "previews" / "plugin-doodle-jump-dark.png").is_file())
@@ -1808,8 +1808,8 @@ class ViewEegRestartAndTeardownTest(unittest.TestCase):
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertTrue(mac_marker.is_file())
 
-        # F25: Unicorn-Viewer.bat checks setup errorlevel outside parenthesized block
-        bat_text = (WORKSPACE_DIR / "Unicorn-Viewer.bat").read_text(encoding="utf-8")
+        # F25: gtec-Unicorn-Studio.bat checks setup errorlevel outside parenthesized block
+        bat_text = (WORKSPACE_DIR / "gtec-Unicorn-Studio.bat").read_text(encoding="utf-8")
         self.assertIn("goto launch_app", bat_text)
         self.assertNotIn("(\r\n    echo Python environment", bat_text)
         self.assertNotIn("(\n    echo Python environment", bat_text)

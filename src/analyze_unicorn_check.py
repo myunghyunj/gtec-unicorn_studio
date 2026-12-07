@@ -4133,7 +4133,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--gteg",
         type=Path,
         default=None,
-        help="Path to a .gteg v1.0 archive (e.g., recorded by Unicorn Viewer / RawRecorder or exported from a run directory).",
+        help="Path to a .gteg v1.0 archive (e.g., recorded by gtec-Unicorn Studio / RawRecorder or exported from a run directory).",
     )
     parser.add_argument(
         "--out-dir",

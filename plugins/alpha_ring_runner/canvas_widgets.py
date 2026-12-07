@@ -48,26 +48,24 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
-from eeg_colormaps import _matlab_jet_rgb  # noqa: E402
+from eeg_colormaps import DEFAULT_SPECTROGRAM_MAP, spectrogram_colormap  # noqa: E402
 from eeg_materials import material_tokens  # noqa: E402
 from eeg_typography import mono_font, ui_font  # noqa: E402
 
-if __package__:
-    from .engine import BASE_SPEED_MPS, BOOST_SPEED_MPS, R_IN, R_OUT, classify_ring_zone
-    from .experiment_store import GroupComparisonStats, ParticipantRecord
-    from .spectrogram_buffer import ALPHA_FMAX_HZ, ALPHA_FMIN_HZ, SPEC_FMAX_HZ, SPEC_FMIN_HZ, SpectrogramSnapshot
-else:
-    from engine import BASE_SPEED_MPS, BOOST_SPEED_MPS, R_IN, R_OUT, classify_ring_zone  # type: ignore[no-redef]
-    from experiment_store import GroupComparisonStats, ParticipantRecord  # type: ignore[no-redef]
-    from spectrogram_buffer import (  # type: ignore[no-redef]
-        ALPHA_FMAX_HZ,
-        ALPHA_FMIN_HZ,
-        SPEC_FMAX_HZ,
-        SPEC_FMIN_HZ,
-        SpectrogramSnapshot,
-    )
+from .engine import R_IN, R_OUT, classify_ring_zone  # noqa: E402
+from .experiment_store import GroupComparisonStats, ParticipantRecord  # noqa: E402
+from .spectrogram_buffer import (  # noqa: E402
+    ALPHA_FMAX_HZ,
+    ALPHA_FMIN_HZ,
+    SPEC_FMAX_HZ,
+    SPEC_FMIN_HZ,
+    SpectrogramSnapshot,
+)
 
-_JET_LUT_256: np.ndarray = _matlab_jet_rgb(256)  # shape (256, 3) uint8
+_JET_LUT_256: np.ndarray = np.asarray(
+    spectrogram_colormap(DEFAULT_SPECTROGRAM_MAP).getLookupTable(0.0, 1.0, 256)[:, :3],
+    dtype=np.uint8,
+)
 REPLAY_BADGE_TEXT: str = "REPLAY (.gteg)"
 
 
@@ -420,6 +418,7 @@ class RunnerTrackWidget(QWidget):
 
     def set_light(self, light: bool) -> None:
         self._light = bool(light)
+        self._position_hud()
         self.update()
 
     def _apply_badge_style(self, bg_hex: str, fg_hex: str) -> None:
@@ -431,9 +430,10 @@ class RunnerTrackWidget(QWidget):
     def _refresh_hud_strings(self, *, compact: bool) -> None:
         pid = self._participant_id[:10] if compact else self._participant_id
         if self._replay_mode:
+            tokens = material_tokens(self._light)
             txt = f"REPLAY · {pid}" if compact else f"{REPLAY_BADGE_TEXT} · {pid}"
             self.condition_badge.setText(txt)
-            self._apply_badge_style("#6D28D9", "#F5F3FF")
+            self._apply_badge_style(tokens["replayFill"], tokens["replayInk"])
         elif not self._signal_ok:
             txt = f"HOLD · {pid}" if compact else f"SIGNAL HOLD · {pid}"
             self.condition_badge.setText(txt)
@@ -899,14 +899,21 @@ class PulseSpectrogramWidget(QWidget):
                 rgb_img = np.zeros((n_freqs, n_cols, 3), dtype=np.uint8)
                 rgb_img[:, :] = (11, 17, 32)
 
+                valid_t = np.isfinite(db_mat).all(axis=1) & np.isfinite(snap.times_s)
+                safe_times = np.nan_to_num(snap.times_s, nan=t_min, posinf=t_max, neginf=t_min)
                 col_x = np.clip(
-                    np.round(((snap.times_s - t_min) / t_span) * (n_cols - 1)).astype(int),
+                    np.round(((safe_times - t_min) / t_span) * (n_cols - 1)).astype(int),
                     0,
                     n_cols - 1,
                 )
-                norm = np.clip((db_mat - lo_db) / max(1e-6, hi_db - lo_db), 0.0, 1.0)
+                norm = np.nan_to_num(
+                    (db_mat - lo_db) / max(1e-6, hi_db - lo_db),
+                    nan=0.0,
+                    posinf=1.0,
+                    neginf=0.0,
+                )
+                norm = np.clip(norm, 0.0, 1.0)
                 lut_idx = np.round(norm * 255.0).astype(int)
-                valid_t = np.isfinite(db_mat).all(axis=1)
 
                 # Fill contiguous column spans so 10 Hz hops cover the time axis without pinholes
                 half_w = max(1, int(math.ceil(0.5 * n_cols / max(10.0, t_span * 10.0))))
@@ -1078,7 +1085,7 @@ class PairedComparisonChartWidget(QWidget):
                 p.setFont(mono_font(9, QFont.Weight.DemiBold))
                 if rec.delta_distance_m is not None:
                     dm = rec.delta_distance_m
-                    p.setPen(QColor("#0D9488" if dm >= 0 else "#EF4444"))
+                    p.setPen(QColor("#0D9488") if dm > 0.0 else (QColor("#EF4444") if dm < 0.0 else sec))
                     d_txt = f"{dm:+.1f}m"
                 elif rec.without_aid is not None:
                     p.setPen(sec)
