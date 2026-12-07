@@ -32,6 +32,7 @@ import sys
 import tempfile
 import threading
 import time
+import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -401,10 +402,31 @@ def _find_ffmpeg_binary() -> str | None:
     found = shutil.which("ffmpeg")
     if found:
         return found
-    for candidate in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
-        if Path(candidate).is_file():
-            return candidate
+    candidates: list[Path] = [
+        Path("/opt/homebrew/bin/ffmpeg"),
+        Path("/usr/local/bin/ffmpeg"),
+    ]
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            candidates.append(Path(local_app) / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe")
+        choco = os.environ.get("ChocolateyInstall") or r"C:\ProgramData\chocolatey"
+        candidates.append(Path(choco) / "bin" / "ffmpeg.exe")
+        user_prof = os.environ.get("USERPROFILE")
+        if user_prof:
+            candidates.append(Path(user_prof) / "scoop" / "shims" / "ffmpeg.exe")
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
     return None
+
+
+def _win32_popen_kwargs() -> dict[str, Any]:
+    if sys.platform == "win32":
+        flag = int(getattr(subprocess, "CREATE_NO_WINDOW", 0) or 0)
+        if flag:
+            return {"creationflags": flag}
+    return {}
 
 
 def _opt_finite_float(val: Any) -> float | None:
@@ -851,6 +873,7 @@ def _supports_videotoolbox(ffmpeg_bin: str) -> bool:
             stderr=subprocess.DEVNULL,
             timeout=5.0,
             check=False,
+            **_win32_popen_kwargs(),
         )
         _VIDEOTOOLBOX_AVAILABLE = res.returncode == 0
     except Exception:
@@ -1133,6 +1156,7 @@ def render_doodle_replay_mp4(
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
+                **_win32_popen_kwargs(),
             )
             assert proc.stdin is not None and proc.stderr is not None
             stderr_thread = threading.Thread(
@@ -1255,12 +1279,17 @@ def render_doodle_replay_mp4(
                         viewer.plugin_host.unmount_all()
                     except Exception:
                         pass
-                try:
-                    QApplication.styleHints().colorSchemeChanged.disconnect(
-                        viewer.apply_appearance
-                    )
-                except Exception:
-                    pass
+                if getattr(viewer, "_color_scheme_connected", True):
+                    if hasattr(viewer, "_color_scheme_connected"):
+                        viewer._color_scheme_connected = False
+                    try:
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore", RuntimeWarning)
+                            QApplication.styleHints().colorSchemeChanged.disconnect(
+                                viewer.apply_appearance
+                            )
+                    except Exception:
+                        pass
                 for timer_obj in viewer.findChildren(QTimer):
                     timer_obj.stop()
                 try:
@@ -1419,29 +1448,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             height=args.height,
         )
     except KeyboardInterrupt:
-        print("Interrupted cleanly via SIGINT.", file=sys.stderr)
+        if sys.stderr is not None:
+            print("Interrupted cleanly via SIGINT.", file=sys.stderr)
         return 130
     except Exception as exc:
-        print(f"Error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        if sys.stderr is not None:
+            print(f"Error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
     if not replay_info.get("created"):
-        print(f"Error rendering replay MP4: {replay_info.get('error')}", file=sys.stderr)
+        if sys.stderr is not None:
+            print(f"Error rendering replay MP4: {replay_info.get('error')}", file=sys.stderr)
         return 1
 
-    print(
-        f"Doodle Jump Replay Complete:\n"
-        f"  Source .gteg    : {gteg_path}\n"
-        f"  Source Mode     : {summary['source_mode']} (serial={summary['device_serial']})\n"
-        f"  Peak Score      : {summary['peak_score']} ({summary['n_rounds']} round(s))\n"
-        f"  Alpha 10 Hz     : {summary['alpha_10hz_count']} estimates "
-        f"(all_25={summary['within_segment_deltas_all_25']})\n"
-        f"  Replay MP4      : {replay_info['path']} "
-        f"({replay_info['width']}x{replay_info['height']} @ {replay_info['fps']} fps, "
-        f"{replay_info['frame_count']} frames, {replay_info['size_bytes']} B)"
-    )
-    if args.summary_json is not None:
-        print(f"  Summary JSON    : {args.summary_json}")
+    if sys.stdout is not None:
+        print(
+            f"Doodle Jump Replay Complete:\n"
+            f"  Source .gteg    : {gteg_path}\n"
+            f"  Source Mode     : {summary['source_mode']} (serial={summary['device_serial']})\n"
+            f"  Peak Score      : {summary['peak_score']} ({summary['n_rounds']} round(s))\n"
+            f"  Alpha 10 Hz     : {summary['alpha_10hz_count']} estimates "
+            f"(all_25={summary['within_segment_deltas_all_25']})\n"
+            f"  Replay MP4      : {replay_info['path']} "
+            f"({replay_info['width']}x{replay_info['height']} @ {replay_info['fps']} fps, "
+            f"{replay_info['frame_count']} frames, {replay_info['size_bytes']} B)"
+        )
+        if args.summary_json is not None:
+            print(f"  Summary JSON    : {args.summary_json}")
     return 0
 
 

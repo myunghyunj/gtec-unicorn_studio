@@ -992,15 +992,20 @@ class DoodleJumpCanvas(QWidget):
         painter.setBrush(QBrush(grad))
         painter.drawEllipse(QPointF(cx, cy), live_r_px, live_r_px)
 
-        # Center readout inside inner white circle
-        painter.setPen(QColor("#0F172A"))
-        painter.setFont(mono_font(10, QFont.Weight.Bold))
+        # Center readout inside inner white circle (with crisp backing pill so small
+        # UNDER RING circle outlines never cut across the digits)
+        val_font = mono_font(10, QFont.Weight.Bold)
+        painter.setFont(val_font)
         val_txt = "—" if alpha_uv2 is None else f"{alpha_uv2:.1f}µV²"
-        painter.drawText(
-            QRectF(cx - r_in_px - 8.0, cy - 8.0, (r_in_px + 8.0) * 2.0, 16.0),
-            Qt.AlignmentFlag.AlignCenter,
-            val_txt,
-        )
+        fm_val = QFontMetrics(val_font)
+        pill_w = min((r_in_px + 6.0) * 2.0, max(34.0, float(fm_val.horizontalAdvance(val_txt) + 10)))
+        pill_h = max(15.0, float(fm_val.height() + 2))
+        pill_rect = QRectF(cx - pill_w * 0.5, cy - pill_h * 0.5, pill_w, pill_h)
+        painter.setPen(QPen(QColor(15, 23, 42, 42), 0.9))
+        painter.setBrush(QColor(255, 255, 255, 230))
+        painter.drawRoundedRect(pill_rect, pill_h * 0.45, pill_h * 0.45)
+        painter.setPen(QColor("#0F172A"))
+        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, val_txt)
 
         # Footer zone & target range readout
         painter.setFont(mono_font(9, QFont.Weight.DemiBold))

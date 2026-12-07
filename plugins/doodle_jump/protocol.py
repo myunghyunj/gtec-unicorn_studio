@@ -599,6 +599,10 @@ class ChronologicalRunStore:
             idx += 1
         return self.ensure_participant(f"P{idx}")
 
+    @property
+    def has_calibrations(self) -> bool:
+        return bool(self._calibrations)
+
     def set_participant_calibration(self, participant_id: str, cal_dict: dict[str, Any]) -> None:
         pid = self.ensure_participant(participant_id)
         self._calibrations[pid] = sanitize_for_json(dict(cal_dict))

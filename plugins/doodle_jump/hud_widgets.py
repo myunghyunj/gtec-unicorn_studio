@@ -368,7 +368,7 @@ class _PosteriorBarsWidget(QWidget):
         self._baseline_uv2: float = DEFAULT_BASELINE_UV2
         self._target_uv2: float = DEFAULT_BASELINE_UV2 * 1.25
         self._channel_mode: str = "oz"
-        self.setMinimumHeight(94)
+        self.setMinimumHeight(80)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_light(self, light: bool) -> None:
@@ -495,25 +495,29 @@ class PosteriorAlphaHud(_DockedGlassSurface):
         self._light: bool = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(6)
+        layout.setContentsMargins(10, 7, 10, 7)
+        layout.setSpacing(4)
 
         header = QHBoxLayout()
-        header.setSpacing(6)
-        title = QLabel("Posterior Alpha · 10 Hz")
-        title.setFont(ui_font(12, QFont.Weight.DemiBold))
-        header.addWidget(title)
-        header.addStretch()
+        header.setSpacing(4)
+        self.title_label = QLabel("Posterior Alpha · 10 Hz")
+        self.title_label.setFont(ui_font(11, QFont.Weight.DemiBold))
+        self.title_label.setMinimumWidth(
+            QFontMetrics(self.title_label.font()).horizontalAdvance("Posterior Alpha · 10 Hz") + 2
+        )
+        header.addWidget(self.title_label)
+        header.addStretch(1)
 
         self.signal_pill = QLabel("WARMUP")
         self.signal_pill.setObjectName("nfSignalPill")
-        self.signal_pill.setFont(ui_font(10, QFont.Weight.Bold))
+        self.signal_pill.setFont(ui_font(9, QFont.Weight.Bold))
+        self.signal_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         header.addWidget(self.signal_pill)
 
         self.fold_button = QPushButton("▸")
         self.fold_button.setObjectName("nfSidebarFoldBtn")
         self.fold_button.setFont(ui_font(11, QFont.Weight.Bold))
-        self.fold_button.setFixedSize(26, 22)
+        self.fold_button.setFixedSize(22, 20)
         self.fold_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.fold_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.fold_button.setToolTip("Fold side columns to maximize game view")
@@ -583,10 +587,11 @@ class PosteriorAlphaHud(_DockedGlassSurface):
             bg = t.get("badgeFill", "#e6e7e9" if self._light else "#3b3d41")
             fg = t.get("badgeInk", "#41434a" if self._light else "#e2e3e6")
             label = text or "WARMUP"
+        self.signal_pill.setFont(ui_font(9 if len(label) > 10 else 10, QFont.Weight.Bold))
         self.signal_pill.setText(label)
         self.signal_pill.setStyleSheet(
             f"QLabel#nfSignalPill {{ background: {bg}; color: {fg}; "
-            "border-radius: 9px; padding: 2px 8px; font-weight: 700; }"
+            "border-radius: 9px; padding: 2px 6px; font-weight: 700; }"
         )
 
     def update_state(
@@ -929,8 +934,8 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
     card = _DockedGlassSurface(radius=14)
     card.setFixedWidth(284)
     ctrl = QVBoxLayout(card)
-    ctrl.setContentsMargins(11, 9, 11, 9)
-    ctrl.setSpacing(5)
+    ctrl.setContentsMargins(10, 7, 10, 7)
+    ctrl.setSpacing(4)
 
     ctrl_title = QLabel("Concentric Aid Trials & Session")
     ctrl_title.setProperty("role", "section")
@@ -1021,9 +1026,9 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
     ctrl.addLayout(rec_rep_row)
 
     tilt_row = QHBoxLayout()
-    tilt_row.setSpacing(5)
+    tilt_row.setSpacing(4)
     ws.tilt_checkbox = QCheckBox("Headset Tilt")
-    ws.tilt_checkbox.setFont(ui_font(11))
+    ws.tilt_checkbox.setFont(ui_font(10))
     ws.tilt_checkbox.setToolTip("Optional Unicorn accelerometer left/right roll steering")
     tilt_row.addWidget(ws.tilt_checkbox)
     tilt_row.addStretch()
@@ -1031,6 +1036,10 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
     ws.set_neutral_button.setFont(ui_font(10))
     ws.set_neutral_button.clicked.connect(ws.set_tilt_neutral)
     tilt_row.addWidget(ws.set_neutral_button)
+    ws.popout_button = QPushButton("Pop Out")
+    ws.popout_button.setFont(ui_font(10))
+    ws.popout_button.clicked.connect(ws._handle_popout_clicked)
+    tilt_row.addWidget(ws.popout_button)
     ctrl.addLayout(tilt_row)
 
     combo_row = QHBoxLayout()
@@ -1064,14 +1073,6 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
     combo_row.addWidget(ws.sensitivity_combo, 1)
     ctrl.addLayout(combo_row)
 
-    window_row = QHBoxLayout()
-    window_row.setSpacing(5)
-    ws.popout_button = QPushButton("Pop Out")
-    ws.popout_button.setFont(ui_font(11))
-    ws.popout_button.clicked.connect(ws._handle_popout_clicked)
-    window_row.addWidget(ws.popout_button, 1)
-    ctrl.addLayout(window_row)
-
     ws.status_note = QLabel("Press Without Aid or With Aid (60 s) · ←/→ or A/D steer")
     ws.status_note.setProperty("role", "secondary")
     ws.status_note.setFont(ui_font(10))
@@ -1086,8 +1087,8 @@ def populate_runs_card(ws: Any) -> _DockedGlassSurface:
     card = _DockedGlassSurface(radius=14)
     card.setFixedWidth(284)
     lay = QVBoxLayout(card)
-    lay.setContentsMargins(11, 8, 11, 8)
-    lay.setSpacing(5)
+    lay.setContentsMargins(10, 7, 10, 7)
+    lay.setSpacing(4)
 
     hdr_row = QHBoxLayout()
     hdr_row.setSpacing(4)
@@ -1107,8 +1108,8 @@ def populate_runs_card(ws: Any) -> _DockedGlassSurface:
     ws.runs_list_widget = QListWidget()
     ws.runs_list_widget.setObjectName("nfChronoRunList")
     ws.runs_list_widget.setFont(mono_font(10))
-    ws.runs_list_widget.setMinimumHeight(82)
-    ws.runs_list_widget.setMaximumHeight(160)
+    ws.runs_list_widget.setMinimumHeight(86)
+    ws.runs_list_widget.setMaximumHeight(168)
     lay.addWidget(ws.runs_list_widget, 1)
 
     exp_row = QHBoxLayout()

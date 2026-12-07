@@ -877,6 +877,17 @@ class DoodleJumpPlugin:
             else getattr(self.buffer, "recorder", None)
         ) or getattr(self.buffer, "recorder", None)
         if recorder is not None and (getattr(recorder, "recording", False) or getattr(recorder, "pending", False)):
+            if (
+                rec_ctrl is not None
+                and bool(getattr(rec_ctrl, "save_failed", False))
+                and callable(getattr(rec_ctrl, "activate", None))
+            ):
+                try:
+                    rec_ctrl.activate()
+                except Exception as exc:  # noqa: BLE001
+                    if self.workspace is not None:
+                        self.workspace.log_debug_event("RECORD_ERROR", str(exc))
+                return
             if rec_ctrl is not None and callable(getattr(rec_ctrl, "finish", None)):
                 try:
                     rec_ctrl.finish()

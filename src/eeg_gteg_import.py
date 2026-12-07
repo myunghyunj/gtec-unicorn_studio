@@ -841,7 +841,11 @@ class GtegImportController(QObject):
             reset_fn()
         self._reset_loop_counter_state()
         if pos > 0:
-            win_n = max(10, round(max(self.viewer.seconds, self.viewer.epoch_seconds) * self.viewer.fs))
+            buf_max_s = float(getattr(self.viewer.buffer, "max_seconds", self.viewer.seconds) or self.viewer.seconds)
+            win_n = max(
+                10,
+                round(max(self.viewer.seconds, self.viewer.epoch_seconds, buf_max_s) * self.viewer.fs),
+            )
             w_start = max(0, pos - win_n)
             eeg_blk, raw_tel = self._slice_canonical(w_start, pos)
             aux_blk = self._prepare_replay_aux(raw_tel, start_idx=w_start)
@@ -851,6 +855,49 @@ class GtegImportController(QObject):
         self._pending_wrap = pos >= n
         self._transport_anchor_s = monotonic()
         self._delivered_since_anchor = 0
+        if isValid(self.viewer):
+            if hasattr(self.viewer, "_analysis_times"):
+                self.viewer._analysis_times.clear()
+            if hasattr(self.viewer, "_analysis_revisions"):
+                self.viewer._analysis_revisions.clear()
+            if hasattr(self.viewer, "_display_revision"):
+                self.viewer._display_revision = None
+            if hasattr(self.viewer, "_quality_checked_at"):
+                self.viewer._quality_checked_at = -math.inf
+            freeze_btn = getattr(self.viewer, "freeze", None)
+            is_frozen = bool(
+                (freeze_btn is not None and callable(getattr(freeze_btn, "isChecked", None)) and freeze_btn.isChecked())
+                or getattr(self.viewer, "_frozen_snapshot", None) is not None
+            )
+            if is_frozen and hasattr(self.viewer, "_frozen_snapshot"):
+                max_raw_s = max(self.viewer.seconds, float(getattr(self.viewer.buffer, "max_seconds", 1.0)), 1.0)
+                max_spec_s = max(
+                    self.viewer.epoch_seconds,
+                    float(getattr(self.viewer.buffer, "max_seconds", 30.0)) * 2.1,
+                    60.0,
+                )
+                timed_all = getattr(self.viewer.buffer, "timed_all_signal_snapshot", None)
+                if callable(timed_all):
+                    self.viewer._frozen_snapshot = timed_all(max_raw_s, analysis_seconds=max_spec_s)
+                else:
+                    timed_one = getattr(self.viewer.buffer, "timed_signal_snapshot", None)
+                    if callable(timed_one):
+                        f_raw, f_spec, f_aux, f_age, f_last = timed_one(
+                            max_raw_s, analysis_seconds=max_spec_s
+                        )
+                        self.viewer._frozen_snapshot = (
+                            f_raw,
+                            {getattr(self.viewer, "notch", "60"): f_spec},
+                            f_aux,
+                            f_age,
+                            f_last,
+                        )
+            refresh_fn = getattr(self.viewer, "refresh", None)
+            if callable(refresh_fn):
+                try:
+                    refresh_fn(force=True)
+                except TypeError:
+                    refresh_fn()
         if emit_signal:
             self.replayPositionChanged.emit(
                 self._position_sample,

@@ -130,6 +130,7 @@ class DoodleJumpWorkspace(QWidget):
         self.engine = DoodleJumpEngine(seed=2026, sensitivity=sensitivity)
         self.tape = GameSessionTape(state_hz=20.0)
         self.run_store = ChronologicalRunStore(initial_participants=("P1",))
+        self._participant_cal_results: dict[str, CalibrationResult] = {}
         self.spectrogram_buf = PulseSpectrogramBuffer(span_s=60.0, channel_mode="oz")
         self._active_participant_id: str = "P1"
         self._trial_duration_s: float = TRIAL_DURATION_S
@@ -343,7 +344,7 @@ class DoodleJumpWorkspace(QWidget):
         side_inner.setObjectName("doodleSideInner")
         right_col = QVBoxLayout(side_inner)
         right_col.setContentsMargins(0, 0, 4, 0)
-        right_col.setSpacing(7)
+        right_col.setSpacing(5)
         self.alpha_hud = PosteriorAlphaHud()
         self.alpha_hud.setFixedWidth(284)
         self.alpha_hud.channelModeChanged.connect(self.set_channel_mode)
@@ -543,14 +544,25 @@ class DoodleJumpWorkspace(QWidget):
         rec_ctrl = getattr(viewer, "recording", None) if viewer is not None else None
         return bool(rec_ctrl is not None and getattr(rec_ctrl, "worker", None) is not None)
 
+    def _is_save_failed(self) -> bool:
+        viewer = self._resolve_host_viewer()
+        rec_ctrl = getattr(viewer, "recording", None) if viewer is not None else None
+        return bool(rec_ctrl is not None and getattr(rec_ctrl, "save_failed", False))
+
     def _sync_record_button_ui(self) -> None:
         saving = self._is_save_worker_inflight()
+        save_failed = self._is_save_failed()
         rec_on = self._is_recording_currently_active()
         if saving:
             if self.record_toggle_button.text() != "Saving…":
                 self.record_toggle_button.setText("Saving…")
             if self.record_toggle_button.isEnabled():
                 self.record_toggle_button.setEnabled(False)
+        elif save_failed:
+            if self.record_toggle_button.text() != "Retry Save…":
+                self.record_toggle_button.setText("Retry Save…")
+            if not self.record_toggle_button.isEnabled():
+                self.record_toggle_button.setEnabled(True)
         elif rec_on:
             if self.record_toggle_button.text() != "■ Stop Rec":
                 self.record_toggle_button.setText("■ Stop Rec")
@@ -715,6 +727,7 @@ class DoodleJumpWorkspace(QWidget):
             if result is not None:
                 self.set_channel_mode(result.channel_mode)
                 self.engine.set_calibration(result)
+                self._participant_cal_results[self._active_participant_id] = result
                 self.run_store.set_participant_calibration(self._active_participant_id, result.to_dict())
                 self.tape.set_calibration(result)
                 self.tape.record_event(
@@ -743,7 +756,14 @@ class DoodleJumpWorkspace(QWidget):
         if self._replay_mode:
             return
         pid = self.run_store.ensure_participant(raw_text)
+        prev_pid = self._active_participant_id
         self._active_participant_id = pid
+        cal_obj = self._participant_cal_results.get(pid)
+        if cal_obj is not None:
+            self.set_channel_mode(cal_obj.channel_mode)
+            with self._dsp_lock:
+                self.engine.set_calibration(cal_obj)
+            return
         saved_cal = self.run_store.get_participant_calibration(pid)
         if saved_cal is not None and isinstance(saved_cal.get("baseline_median_uv2"), (int, float)):
             base_u = float(saved_cal["baseline_median_uv2"])
@@ -751,10 +771,19 @@ class DoodleJumpWorkspace(QWidget):
             if base_u > 0.0:
                 with self._dsp_lock:
                     self.engine.set_baseline(base_u, targ_u)
+            return
+        if pid != prev_pid and (
+            self.engine.calibration is not None
+            or self.run_store.has_calibrations
+            or bool(self._participant_cal_results)
+        ):
+            with self._dsp_lock:
+                self.engine.set_baseline(DEFAULT_BASELINE_UV2)
 
     def set_participant(self, participant_id: str) -> str:
+        if self._replay_mode:
+            return self._active_participant_id
         pid = self.run_store.ensure_participant(participant_id)
-        self._active_participant_id = pid
         with QSignalBlocker(self.participant_combo):
             idx = self.participant_combo.findText(pid)
             if idx < 0:
@@ -953,6 +982,37 @@ class DoodleJumpWorkspace(QWidget):
         self._refresh_runs_ui()
         self.status_note.setText("Cleared chronological run log.")
 
+    def _active_run_store(self) -> ChronologicalRunStore:
+        if self._replay_mode and self._archive_timeline is not None:
+            return self._archive_timeline.protocol_run_store
+        return self.run_store
+
+    def export_active_runs_csv(self, path: Path | str) -> Path:
+        store = self._active_run_store()
+        out = store.export_csv(Path(path))
+        self.status_note.setText(f"Exported {len(store.runs)} chronological run(s) -> {out.name}")
+        return out
+
+    def export_active_runs_json(self, path: Path | str) -> Path:
+        store = self._active_run_store()
+        active_pid = (
+            (self.participant_combo.currentText() or self._active_participant_id)
+            if self._replay_mode
+            else self._active_participant_id
+        )
+        active_ch = (
+            self._archive_timeline.channel_mode
+            if (self._replay_mode and self._archive_timeline is not None)
+            else self.engine.channel_mode
+        )
+        out = store.export_json(
+            Path(path),
+            active_participant_id=active_pid,
+            channel_mode=active_ch,
+        )
+        self.status_note.setText(f"Exported chronological runs & button presses -> {out.name}")
+        return out
+
     def _export_runs_csv_dialog(self) -> Optional[Path]:
         default_path = Path.home() / "Documents" / "doodle_jump_chronological_runs.csv"
         path, _ = QFileDialog.getSaveFileName(
@@ -963,9 +1023,7 @@ class DoodleJumpWorkspace(QWidget):
         )
         if not path:
             return None
-        out = self.run_store.export_csv(Path(path))
-        self.status_note.setText(f"Exported {len(self.run_store.runs)} chronological run(s) -> {out.name}")
-        return out
+        return self.export_active_runs_csv(Path(path))
 
     def _export_runs_json_dialog(self) -> Optional[Path]:
         default_path = Path.home() / "Documents" / "doodle_jump_chronological_runs.json"
@@ -977,13 +1035,7 @@ class DoodleJumpWorkspace(QWidget):
         )
         if not path:
             return None
-        out = self.run_store.export_json(
-            Path(path),
-            active_participant_id=self._active_participant_id,
-            channel_mode=self.engine.channel_mode,
-        )
-        self.status_note.setText(f"Exported chronological runs & button presses -> {out.name}")
-        return out
+        return self.export_active_runs_json(Path(path))
 
     def toggle_recording(self) -> None:
         """Start or stop `.gteg` recording (capturing EEG + spectrogram + concentric-ring gameplay)."""
@@ -1465,6 +1517,39 @@ class DoodleJumpWorkspace(QWidget):
                     combo.setCurrentIndex(idx_c)
 
         snap = info["snapshot"]
+        replay_pid = str(snap.get("participant_id") or "").strip()
+        tl_runs = self._archive_timeline.protocol_run_store.runs
+        if (not replay_pid or str(snap.get("trial_mode") or "free") not in VALID_TRIAL_CONDITIONS) and tl_runs:
+            target_m = float(info["target_mono_s"])
+            matched_pid = ""
+            for rec in tl_runs:
+                if rec.started_mono_s <= target_m + 0.05:
+                    matched_pid = rec.participant_id
+            replay_pid = matched_pid or tl_runs[0].participant_id
+        if replay_pid:
+            with QSignalBlocker(self.participant_combo):
+                idx_p = self.participant_combo.findText(replay_pid)
+                if idx_p < 0:
+                    self.participant_combo.addItem(replay_pid)
+                    idx_p = self.participant_combo.findText(replay_pid)
+                self.participant_combo.setCurrentIndex(max(0, idx_p))
+                self.participant_combo.setEditText(replay_pid)
+        if tl_runs and self.runs_list_widget.count() == len(tl_runs):
+            target_m = float(info["target_mono_s"])
+            sel_row = -1
+            snap_p_idx = int(snap.get("press_index") or 0)
+            for r_i, rec in enumerate(tl_runs):
+                if snap_p_idx > 0 and rec.press_index == snap_p_idx:
+                    sel_row = r_i
+                    break
+                if rec.completed_mono_s <= target_m + 0.05:
+                    sel_row = r_i
+            if sel_row >= 0 and self.runs_list_widget.currentRow() != sel_row:
+                self.runs_list_widget.setCurrentRow(sel_row)
+                cur_item = self.runs_list_widget.item(sel_row)
+                if cur_item is not None:
+                    self.runs_list_widget.scrollToItem(cur_item)
+
         self.canvas.set_snapshot(
             snap,
             calibrating_progress=info["calibrating_progress"],
@@ -1544,6 +1629,13 @@ class DoodleJumpWorkspace(QWidget):
                 if idx_c >= 0 and combo.currentIndex() != idx_c:
                     with QSignalBlocker(combo):
                         combo.setCurrentIndex(idx_c)
+            with QSignalBlocker(self.participant_combo):
+                self.participant_combo.clear()
+                for pid_item in self.run_store.participant_ids:
+                    self.participant_combo.addItem(pid_item)
+                idx_live_p = max(0, self.participant_combo.findText(self._active_participant_id))
+                self.participant_combo.setCurrentIndex(idx_live_p)
+                self.participant_combo.setEditText(self._active_participant_id)
 
             self.canvas.reset_visual_effects()
             self.canvas.set_replay_mode(False, render_mode=False)

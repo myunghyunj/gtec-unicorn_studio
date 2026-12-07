@@ -713,6 +713,213 @@ class TestDoodleConcentricProtocol(unittest.TestCase):
                     viewer.window_handle.deleteLater()
                     self.app.processEvents()
 
+    # ------------------------------------------------------------------
+    # 6. Multi-Subject Calibration Isolation, Replay CSV/JSON Export,
+    #    Paused Host+Plugin Lockstep Scrubbing, Save-Retry & Zero Warnings
+    # ------------------------------------------------------------------
+    def test_replay_export_paused_scrub_subject_sync_calibration_isolation_and_zero_warnings(self) -> None:
+        import warnings
+        from PySide6.QtGui import QFontMetrics
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            gteg_out = td_path / "p07_multi_run.gteg"
+            mp4_out = td_path / "p07_multi_run.mp4"
+            replay_csv = td_path / "replay_exported_runs.csv"
+            replay_json = td_path / "replay_exported_runs.json"
+            prefs = QSettings(str(td_path / "prefs.ini"), QSettings.Format.IniFormat)
+
+            with patch("eeg_window.QSettings", return_value=prefs):
+                args = view_eeg.parse_args(["--simulate", "--notch", "60", "--frame-size", "10"])
+                app_obj, _pipeline = view_eeg.build_pipeline(args)
+                viewer = app_obj.viewer
+                buf = viewer.buffer
+                host = viewer.plugin_host
+                viewer.timer.stop()
+                viewer.window_handle.resize(1280, 720)
+                viewer.window_handle.show()
+                self.app.processEvents()
+
+                try:
+                    doodle = host.open_plugin("doodle_jump", activate=True)
+                    ws = doodle.workspace
+                    assert ws is not None
+                    ws._tick_timer.stop()
+
+                    # A. Header typography must never clip "Posterior Alpha · 10 Hz" in any pill state
+                    for pill_kind, pill_txt in (
+                        ("ok", "SIGNAL OK"),
+                        ("warmup", "WARMUP 125/500"),
+                        ("replay", "REPLAY (.gteg)"),
+                    ):
+                        ws.alpha_hud._apply_pill_style(pill_kind, pill_txt)
+                        self.app.processEvents()
+                        req_w = QFontMetrics(ws.alpha_hud.title_label.font()).horizontalAdvance(
+                            "Posterior Alpha · 10 Hz"
+                        )
+                        self.assertGreaterEqual(
+                            ws.alpha_hud.title_label.width(),
+                            req_w,
+                            f"Header title clipped under pill {pill_txt!r}",
+                        )
+
+                    # B. Multi-subject calibration isolation: P1 personal calibration must NOT leak onto +Next (P2),
+                    #    and switching back to P1 must restore P1's exact CalibrationResult.
+                    ws.set_participant("P1")
+                    cal_p1 = eeg_plugin_sdk.CalibrationResult(
+                        channel_mode="oz",
+                        duration_s=20.0,
+                        exclude_s=2.0,
+                        n_estimates=180,
+                        baseline_median_uv2=42.0,
+                        baseline_iqr_uv2=6.0,
+                        target_uv2=52.5,
+                        po7_median_uv2=40.0,
+                        oz_median_uv2=42.0,
+                        po8_median_uv2=41.0,
+                        used_fallback=False,
+                        started_mono_s=1.0,
+                        finished_mono_s=21.0,
+                    )
+                    ws._finish_calibration(cal_p1, 21.0)
+                    self.assertAlmostEqual(ws.engine.baseline_uv2, 42.0)
+                    self.assertIs(ws.engine.calibration, cal_p1)
+
+                    next_pid = ws.add_next_participant()
+                    self.assertEqual(next_pid, "P2")
+                    self.assertAlmostEqual(ws.engine.baseline_uv2, 15.0)
+                    self.assertIsNone(ws.engine.calibration)
+
+                    ws.set_participant("P1")
+                    self.assertAlmostEqual(ws.engine.baseline_uv2, 42.0)
+                    self.assertIs(ws.engine.calibration, cal_p1)
+
+                    # C. Record 2 chronological runs for P07 with distinct EEG amplitudes
+                    ws.clear_recorded_runs()
+                    ws.set_participant("P07")
+                    ws.engine.set_baseline(18.0, 22.5)
+                    in_ring_amp = float(np.sqrt(2.0 * 0.5 * (ws.engine.ring_in_uv2 + ws.engine.ring_out_uv2)))
+                    viewer.recording.set_input_available(True)
+                    with patch.object(viewer.recording, "choose_file", return_value=gteg_out):
+                        ws.record_toggle_button.click()
+
+                    cnt = 1
+                    sim_mono = time.monotonic()
+
+                    def _pump(sec: float, amp: float) -> None:
+                        nonlocal cnt, sim_mono
+                        for _ in range(max(1, int(round(sec / 0.04)))):
+                            sim_mono += 0.04
+                            eeg, tel = _make_clean_alpha_frame(cnt, 10, amp_uv=amp, freq_hz=10.0)
+                            cnt += 10
+                            buf.recorder.capture(eeg, tel, sim_mono)
+                            buf.flush_raw_listeners(timeout=2.0)
+                            ws.step_simulation(0.04, mono_s=sim_mono)
+
+                    _pump(2.0, 6.0)
+                    ws.start_aid_trial("without_aid", duration_s=1.0, mono_s=sim_mono)
+                    _pump(1.1, 8.0)
+                    ws.start_aid_trial("with_aid", duration_s=1.0, mono_s=sim_mono)
+                    _pump(1.1, in_ring_amp * 1.4)
+
+                    loop = QEventLoop()
+                    viewer.recording.settled.connect(lambda _ok: loop.quit())
+                    ws.record_toggle_button.click()
+                    QTimer.singleShot(10000, loop.quit)
+                    loop.exec()
+                    self.assertTrue(gteg_out.is_file())
+
+                    # Clear live runs and switch live subject to P2 before replaying P07's .gteg archive
+                    ws.clear_recorded_runs()
+                    ws.set_participant("P2")
+                    self.assertEqual(len(ws.run_store.runs), 0)
+
+                    self.assertTrue(ws.replay_gteg_session(gteg_out))
+                    viewer.gteg_importer.timer.stop()
+                    self.app.processEvents()
+
+                    # Replay CSV/JSON export MUST export the 2 archived P07 runs (not 0 from empty live store!)
+                    ws.export_active_runs_csv(replay_csv)
+                    ws.export_active_runs_json(replay_json)
+                    with replay_csv.open("r", encoding="utf-8", newline="") as fh:
+                        csv_rows = list(csv.DictReader(fh))
+                    self.assertEqual(len(csv_rows), 2)
+                    self.assertEqual([r["participant_id"] for r in csv_rows], ["P07", "P07"])
+                    self.assertEqual([r["button_label"] for r in csv_rows], ["Without Aid", "With Aid"])
+                    json_doc = json.loads(replay_json.read_text(encoding="utf-8"))
+                    self.assertEqual(len(json_doc["runs"]), 2)
+
+                    # Pause replay and scrub between Run #1 (low amplitude) and Run #2 (high amplitude):
+                    # Subject combo, run list selection, AND paused host viewer._frozen_snapshot must update in lockstep!
+                    ws._toggle_replay_play()
+                    self.app.processEvents()
+                    self.assertTrue(viewer.freeze.isChecked())
+                    self.assertIsNotNone(viewer._frozen_snapshot)
+
+                    wo_idx = next(
+                        i for i, st in enumerate(ws._replay_states)
+                        if st.get("trial_mode") == "without_aid" and st.get("state") == "playing"
+                    )
+                    wi_idx = [
+                        i for i, st in enumerate(ws._replay_states)
+                        if st.get("trial_mode") == "with_aid" and st.get("state") == "playing"
+                    ][-1]
+
+                    ws.replay_slider.setValue(wo_idx)
+                    self.app.processEvents()
+                    self.assertEqual(ws.participant_combo.currentText(), "P07")
+                    self.assertEqual(ws.runs_list_widget.currentRow(), 0)
+                    snap_frozen_wo = viewer._frozen_snapshot
+                    assert snap_frozen_wo is not None
+                    ptp_wo = float(np.ptp(snap_frozen_wo[0][-125:, 6]))
+
+                    ws.replay_slider.setValue(wi_idx)
+                    self.app.processEvents()
+                    self.assertEqual(ws.participant_combo.currentText(), "P07")
+                    self.assertEqual(ws.runs_list_widget.currentRow(), 1)
+                    snap_frozen_wi = viewer._frozen_snapshot
+                    assert snap_frozen_wi is not None
+                    ptp_wi = float(np.ptp(snap_frozen_wi[0][-125:, 6]))
+                    self.assertGreater(
+                        ptp_wi,
+                        ptp_wo * 1.5,
+                        "Paused host ViewerWindow _frozen_snapshot must update in lockstep on replay slider scrub",
+                    )
+
+                    # Exiting replay restores live participant P2 and empty live run store
+                    ws.exit_replay_mode()
+                    self.assertEqual(ws.participant_combo.currentText(), "P2")
+                    self.assertEqual(ws.runs_list_widget.count(), 0)
+
+                    # D. Failed save state shows "Retry Save…" and routes record_toggle_button through activate()
+                    viewer.recording.save_failed = True
+                    with patch.object(type(buf.recorder), "pending", new_callable=lambda: property(lambda _s: True)):
+                        ws._sync_record_button_ui()
+                        self.assertEqual(ws.record_toggle_button.text(), "Retry Save…")
+                        with patch.object(viewer.recording, "activate") as mock_act:
+                            ws.record_toggle_button.click()
+                            mock_act.assert_called_once()
+                    viewer.recording.save_failed = False
+                    ws._sync_record_button_ui()
+
+                    # E. MP4 rendering completes with ZERO RuntimeWarnings under -W error::RuntimeWarning
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("error", RuntimeWarning)
+                        mp4_res = nf_doodle_replay.render_doodle_replay_mp4(
+                            gteg_out,
+                            mp4_out,
+                            fps=10,
+                            max_duration_s=1.2,
+                        )
+                    self.assertTrue(mp4_res["created"], mp4_res)
+                finally:
+                    viewer.gteg_importer.shutdown()
+                    host.unmount_all()
+                    viewer.timer.stop()
+                    viewer.window_handle.close()
+                    viewer.window_handle.deleteLater()
+                    self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()
