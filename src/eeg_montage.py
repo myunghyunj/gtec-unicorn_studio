@@ -9,7 +9,6 @@ from PySide6.QtGui import QAccessible, QColor, QFont, QLinearGradient, QPainter,
 from PySide6.QtWidgets import QPushButton, QSizePolicy, QWidget
 
 from eeg_canvas import CHANNEL_COLORS, CHANNEL_NAMES
-from eeg_controls import install_hover_bubbles
 from eeg_glass import blend_colors
 from eeg_materials import MATERIAL_METRICS, material_tokens
 from eeg_typography import mono_font, ui_font
@@ -376,12 +375,9 @@ class MontageView(QWidget):
     def set_light(self, light):
         self.light = bool(light)
         self.colors = material_tokens(self.light)
-        mgr = install_hover_bubbles()
         for button in self.buttons:
             button.light = self.light
             button.update()
-            if mgr is not None:
-                mgr.refresh_anchor(button)
         self.update()
 
     def _map_geometry(self):

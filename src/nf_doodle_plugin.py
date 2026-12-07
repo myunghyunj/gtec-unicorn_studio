@@ -2,12 +2,14 @@
 """Backwards-compatible facade & standalone CLI for the Doodle Jump Neurofeedback plugin.
 
 The modular implementation lives in `plugins/doodle_jump/`:
-- `plugins/doodle_jump/plugin.json`      — zero-import catalog manifest (`id="doodle_jump"`)
-- `plugins/doodle_jump/hud_widgets.py`   — docked Liquid Glass chrome & posterior alpha bars
-- `plugins/doodle_jump/canvas.py`        — 60 fps QPainter viewport & non-glass HUD pill
-- `plugins/doodle_jump/archive_timeline.py` — O(log N) `.gteg` state/calibration seeker
-- `plugins/doodle_jump/workspace.py`     — `DoodleJumpWorkspace` (calibration, tick, replay, telemetry)
-- `plugins/doodle_jump/plugin.py`        — `DoodleJumpPlugin`, `_PopoutWindow`, `create_plugin`
+- `plugins/doodle_jump/plugin.json`        — zero-import catalog manifest (`id="doodle_jump"`)
+- `plugins/doodle_jump/protocol.py`        — concentric ring `[R_in, R_out]` math & chronological run store
+- `plugins/doodle_jump/spectrogram_buffer.py` — 10 Hz STFT `8–12 Hz` pulse-train buffer & archive cache
+- `plugins/doodle_jump/hud_widgets.py`     — docked Liquid Glass chrome, posterior bars & spectrogram widget
+- `plugins/doodle_jump/canvas.py`          — 60 fps QPainter viewport, right-bottom concentric ring & HUD pill
+- `plugins/doodle_jump/archive_timeline.py` — O(log N) `.gteg` state/calibration/spectrogram seeker
+- `plugins/doodle_jump/workspace.py`       — `DoodleJumpWorkspace` (calibration, trials, tick, replay, video)
+- `plugins/doodle_jump/plugin.py`          — `DoodleJumpPlugin`, `_PopoutWindow`, `create_plugin`
 """
 
 from __future__ import annotations
@@ -43,12 +45,13 @@ _QT_PLUGIN_TEMP_DIR: Optional[tempfile.TemporaryDirectory[str]] = None
 _QT_EXPORT_CACHE: dict[str, Any] = {}
 
 _DJ_EXPORT_NAMES: tuple[str, ...] = (
-    "DoodleJumpCanvas", "DoodleJumpPlugin", "DoodleJumpWorkspace", "PLUGIN_ENTRY",
-    "PLUGIN_ID", "PLUGIN_NAME", "PLUGIN_SHORTCUT", "POSTERIOR_BAR_COLORS",
-    "PosteriorAlphaHud", "REPLAY_BADGE_TEXT", "REPLAY_FILL_HEX", "REPLAY_INK_HEX",
-    "VALID_SENSITIVITY_PRESETS", "_ArchiveTimeline", "_CanvasHudOverlay",
-    "_DockedGlassSurface", "_PopoutWindow", "_PosteriorBarsWidget",
-    "_plugin_stylesheet", "create_plugin",
+    "ArchiveStftCache", "ButtonPressEvent", "ChronologicalRunStore",
+    "DoodleJumpCanvas", "DoodleJumpPlugin", "DoodleJumpWorkspace", "DoodleRunRecord",
+    "PLUGIN_ENTRY", "PLUGIN_ID", "PLUGIN_NAME", "PLUGIN_SHORTCUT", "POSTERIOR_BAR_COLORS",
+    "PosteriorAlphaHud", "PulseSpectrogramBuffer", "PulseSpectrogramWidget",
+    "REPLAY_BADGE_TEXT", "REPLAY_FILL_HEX", "REPLAY_INK_HEX", "VALID_SENSITIVITY_PRESETS",
+    "_ArchiveTimeline", "_CanvasHudOverlay", "_DockedGlassSurface", "_PopoutWindow",
+    "_PosteriorBarsWidget", "_plugin_stylesheet", "create_plugin",
 )
 _LAZY_EXPORT_NAMES: frozenset[str] = frozenset(
     (*_DJ_EXPORT_NAMES, "GlassSurface", "QFileDialog", "QMessageBox", "VALID_GUARD_MODES")
@@ -58,8 +61,8 @@ _LAZY_EXPORT_NAMES: frozenset[str] = frozenset(
 PLUGIN_MANIFEST: dict[str, Any] = {
     "id": "doodle_jump", "name": "Doodle Jump Neurofeedback",
     "menu_title": "Open Doodle Jump Neurofeedback", "segment_label": "Doodle",
-    "shortcut": "Ctrl+3", "order": 10, "version": "1.2.0",
-    "description": "Posterior 8–12 Hz alpha neurofeedback game with 20 s personal calibration and synchronized .gteg archiving.",
+    "shortcut": "Ctrl+3", "order": 10, "version": "1.2.1",
+    "description": "Posterior 8–12 Hz alpha neurofeedback game with right-bottom concentric target ring, chronological Without-Aid / With-Aid runs, pulse-train spectrogram, and .gteg/.mp4 replay.",
     "entrypoint": "create_plugin",
 }
 
@@ -250,8 +253,9 @@ def _run_standalone_replay(
         return int(app.exec())
     finally:
         ws._tick_timer.stop()
-        for surface in (ws.alpha_hud, ws.controls_card, ws.replay_bar):
-            surf_timer = getattr(surface, "_timer", None)
+        ws.shutdown_background_tasks()
+        for surface in (ws.alpha_hud, ws.controls_card, getattr(ws, "runs_card", None), ws.replay_bar):
+            surf_timer = getattr(surface, "_timer", None) if surface is not None else None
             if surf_timer is not None and callable(getattr(surf_timer, "stop", None)):
                 surf_timer.stop()
         ws.close_debug_log()
@@ -380,11 +384,13 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
-    "DoodleJumpCanvas", "DoodleJumpPlugin", "DoodleJumpWorkspace", "GlassSurface",
-    "PLUGIN_ENTRY", "PLUGIN_ID", "PLUGIN_MANIFEST", "PLUGIN_NAME", "PLUGIN_SHORTCUT",
-    "POSTERIOR_BAR_COLORS", "PosteriorAlphaHud", "QFileDialog", "QMessageBox",
-    "REPLAY_BADGE_TEXT", "_ArchiveTimeline", "_PopoutWindow", "_build_restart_argv",
-    "_resolve_no_clobber_path", "create_plugin", "main", "parse_args",
+    "ArchiveStftCache", "ButtonPressEvent", "ChronologicalRunStore",
+    "DoodleJumpCanvas", "DoodleJumpPlugin", "DoodleJumpWorkspace", "DoodleRunRecord",
+    "GlassSurface", "PLUGIN_ENTRY", "PLUGIN_ID", "PLUGIN_MANIFEST", "PLUGIN_NAME",
+    "PLUGIN_SHORTCUT", "POSTERIOR_BAR_COLORS", "PosteriorAlphaHud",
+    "PulseSpectrogramBuffer", "PulseSpectrogramWidget", "QFileDialog", "QMessageBox",
+    "REPLAY_BADGE_TEXT", "_ArchiveTimeline", "_PopoutWindow",
+    "_build_restart_argv", "_resolve_no_clobber_path", "create_plugin", "main", "parse_args",
 ]
 
 

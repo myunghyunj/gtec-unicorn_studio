@@ -8,7 +8,7 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 
 *(Screenshots show macOS Dark and Light modes; Windows uses the same Qt layout with native `Segoe UI`.)*
 
-- **Views & plugins:** Switch between **Map**, **Traces**, **Posterior** (`PO7`, `Oz`, `PO8`), and mounted plugins (**Doodle** `⌘3`, **Calm** `⌘4`, **Runner** `⌘5`, or custom `.py` / `plugin.json` packages via **Plugins**). During **Doodle Jump** or **Alpha Ring Runner**, click **`Panels ▸` / `◂ Panels`** in the top game HUD (or use the **Plugins** submenu) to fold or restore both right-hand columns (the plugin control sidebar and the host inspector) for distraction-free gameplay. Hover over any button for its action bubble and shortcut.
+- **Views & plugins:** Switch between **Map**, **Traces**, **Posterior** (`PO7`, `Oz`, `PO8`), and mounted plugins (**Doodle** `⌘3`, or custom `.py` / `plugin.json` packages via **Plugins**). Inside **Doodle Jump Neurofeedback**, calibrate a 20 s personal baseline, press **`Without Aid`** (right-bottom concentric ring masked) or **`With Aid`** (right-bottom concentric target ring visible) as many times as needed to record unlimited chronological runs per participant alongside the live **`8–12 Hz` Alpha Pulse-Train Spectrogram**, toggle **`● Record` / `■ Stop Rec`** to capture `.gteg` archives, and click **`Replay .gteg`** or **`Video`** to replay `.gteg` EEG + spectrogram + concentric-ring gameplay or render an `.mp4` video. Click **`Panels ▸` / `◂ Panels`** in the top game HUD (or use the **Plugins** submenu) to fold or restore both right-hand columns (the plugin control sidebar and the host inspector) for distraction-free gameplay. Hover over any top-bar icon button for its action bubble and shortcut.
 - **Electrode inspection:** Click any electrode for its raw trace, **FFT**, **STFT** (**MATLAB · Jet (Spectrum)** default, Parula, Intan, Viridis, or imported MATLAB RGB CSV via **View → Import MATLAB color map…**), and linear **Band power** meters (**Unicorn Suite** or **g.Pype** presets). Missing scans stay visible as gaps.
 - **Stream & telemetry:** Top-bar status shows **Online**, **Offline**, **Disconnected** (+ **Reconnect**), **Replay** (+ **Exit Replay**), or **Simulation**. Device inspector tracks **Missing EEG**, 3D head motion, automatic/manual trace gain, and the latest valid battery reading (held up to 10 s across brief telemetry gaps).
 - **Release updates:** Open **Help → Check for Updates…** or click **Check for Updates…** inside **Viewer Settings** (`⌘,`) to check GitHub Releases for macOS Apple Silicon `.dmg` or Windows x64 `-setup.exe` updates.
@@ -38,10 +38,6 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 | --- | --- |
 | ![Doodle Jump Neurofeedback plugin](previews/plugin-doodle-jump-dark.png) | ![Custom 8-node calibrator and motor cortex sensor plugin](previews/plugin-motor-node-calibrator-dark.png) |
 
-| Alpha Calm Trainer — Dark (`⌘4`) | Alpha Calm Trainer — Light (`⌘4`) |
-| --- | --- |
-| ![Alpha Calm Trainer in dark mode](previews/plugin-alpha-calm-dark.png) | ![Alpha Calm Trainer in light mode](previews/plugin-alpha-calm-light.png) |
-
 ---
 
 ## 3. Recording Formats (`.gteg` v1.0 & CSV)
@@ -70,10 +66,11 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 ## 5. CLI Tools & Offline Workflows
 
 ```sh
-# Launch directly into a built-in plugin (simulation mode)
+# Launch directly into Doodle Jump Neurofeedback (simulation mode)
 ./gtec-Unicorn-Studio.command --simulate --open-plugin doodle_jump
-./gtec-Unicorn-Studio.command --simulate --open-plugin alpha_ring_runner
-./gtec-Unicorn-Studio.command --simulate --plugin doodle_jump --open-plugin alpha_calm_trainer
+
+# Load an external custom plugin folder alongside Doodle Jump
+./gtec-Unicorn-Studio.command --simulate --plugin-dir /path/to/custom_plugins --plugin doodle_jump
 
 # Inspect, export, or import .gteg archives
 .venv/bin/python src/gteg_format.py inspect fixtures/sample_replay_check.gteg

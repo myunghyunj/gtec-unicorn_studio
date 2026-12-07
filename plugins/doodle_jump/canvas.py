@@ -36,9 +36,11 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVB
 from eeg_typography import mono_font, ui_font
 
 if __package__:
-    from .engine import PLAYER_HEIGHT, PLAYER_WIDTH, WORLD_HEIGHT, WORLD_WIDTH
+    from .engine import ALPHA_UPDRAFT_THRESHOLD, PLAYER_HEIGHT, PLAYER_WIDTH, WORLD_HEIGHT, WORLD_WIDTH
+    from .protocol import R_IN, R_OUT, classify_ring_zone
 else:
-    from engine import PLAYER_HEIGHT, PLAYER_WIDTH, WORLD_HEIGHT, WORLD_WIDTH  # type: ignore[no-redef]
+    from engine import ALPHA_UPDRAFT_THRESHOLD, PLAYER_HEIGHT, PLAYER_WIDTH, WORLD_HEIGHT, WORLD_WIDTH  # type: ignore[no-redef]
+    from protocol import R_IN, R_OUT, classify_ring_zone  # type: ignore[no-redef]
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -74,7 +76,7 @@ class DoodleJumpCanvas(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(360, 480)
+        self.setMinimumSize(360, 310)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
@@ -96,8 +98,20 @@ class DoodleJumpCanvas(QWidget):
             "aura_level": 0.0,
             "signal_ok": True,
             "pause_reason": "",
+            "trial_mode": "free",
+            "aid_visible": True,
+            "button_label": "",
+            "participant_id": "P1",
+            "condition_attempt": 0,
+            "trial_remaining_s": 60.0,
+            "trial_target_s": 60.0,
+            "ring_radius_norm": 0.22,
+            "ring_zone": "under",
+            "ring_in_uv2": 11.3,
+            "ring_out_uv2": 25.0,
             "platforms": [[1, 158.0, 40.0, 104.0, "normal"]],
         }
+        self._concentric_ring_rect: QRectF = QRectF()
         self._replay_mode: bool = False
         self._render_mode: bool = False
         self._calibrating_progress: Optional[float] = None
@@ -146,6 +160,13 @@ class DoodleJumpCanvas(QWidget):
         self._hud_row2_widget.setLayout(self._hud_row2)
         self._hud_row2_widget.hide()
 
+        self.trial_badge = QLabel("")
+        self.trial_badge.setObjectName("nfTrialBadge")
+        self.trial_badge.setFont(ui_font(11, QFont.Weight.Bold))
+        self.trial_badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.trial_badge.hide()
+        self._hud_row1.addWidget(self.trial_badge)
+
         self.boost_label = QLabel("ALPHA BOOST 0%")
         self.boost_label.setFont(mono_font(12, QFont.Weight.DemiBold))
         self.boost_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
@@ -188,6 +209,14 @@ class DoodleJumpCanvas(QWidget):
     @property
     def side_panels_folded(self) -> bool:
         return self._side_panels_folded
+
+    @property
+    def concentric_ring_rect(self) -> QRectF:
+        return QRectF(self._concentric_ring_rect)
+
+    @property
+    def aid_visible(self) -> bool:
+        return bool(self._snapshot.get("aid_visible", True))
 
     def set_side_panels_folded(self, folded: bool) -> None:
         self._side_panels_folded = bool(folded)
@@ -238,9 +267,36 @@ class DoodleJumpCanvas(QWidget):
         self.score_label.setText(f"{score:,} m")
         self.best_label.setText(f"BEST {best:,} m")
         self.boost_label.setText(f"ALPHA BOOST {boost_u * 100.0:3.0f}%")
-        self._position_hud()
 
+        trial_mode = str(snapshot.get("trial_mode") or "free")
         state = str(snapshot.get("state", "idle"))
+        if trial_mode in ("without_aid", "with_aid"):
+            pid = str(snapshot.get("participant_id") or "P1")[:10]
+            btn_lbl = str(
+                snapshot.get("button_label")
+                or ("Without Aid" if trial_mode == "without_aid" else "With Aid")
+            )
+            attempt = max(1, _safe_int(snapshot.get("condition_attempt"), 1))
+            rem_s = max(0.0, _safe_float(snapshot.get("trial_remaining_s"), 0.0))
+            if state == "trial_complete":
+                badge_txt = f"{pid} · {btn_lbl} #{attempt} · DONE"
+                bg_hex = "#065F46"
+            elif trial_mode == "without_aid":
+                badge_txt = f"{pid} · {btn_lbl} #{attempt} · {rem_s:4.1f}s"
+                bg_hex = "#1E40AF"
+            else:
+                badge_txt = f"{pid} · {btn_lbl} #{attempt} · {rem_s:4.1f}s"
+                bg_hex = "#0F766E"
+            self.trial_badge.setText(badge_txt)
+            self.trial_badge.setStyleSheet(
+                f"QLabel#nfTrialBadge {{ background: {bg_hex}; color: #F8FAFC; "
+                "border-radius: 9px; padding: 3px 9px; font-weight: 700; }"
+            )
+            self.trial_badge.show()
+        else:
+            self.trial_badge.hide()
+
+        self._position_hud()
         if state == "playing" and boost_u > 0.15:
             spawn_count = 1 if boost_u < 0.6 else 2
             px = _safe_float(snapshot.get("player_x"), WORLD_WIDTH * 0.5)
@@ -272,6 +328,7 @@ class DoodleJumpCanvas(QWidget):
         fm_score = QFontMetrics(self.score_label.font())
         fm_best = QFontMetrics(self.best_label.font())
         fm_boost = QFontMetrics(self.boost_label.font())
+        fm_trial = QFontMetrics(self.trial_badge.font())
         fm_replay = QFontMetrics(self.replay_badge.font())
         fm_fold = QFontMetrics(self.fold_panels_button.font())
 
@@ -284,6 +341,8 @@ class DoodleJumpCanvas(QWidget):
             fm_boost.horizontalAdvance(self.boost_label.text()),
             fm_boost.horizontalAdvance("ALPHA BOOST 100%"),
         ) + 6
+        trial_vis = not self.trial_badge.isHidden()
+        trial_w = (fm_trial.horizontalAdvance(self.trial_badge.text()) + 22) if trial_vis else 0
         replay_w = (fm_replay.horizontalAdvance(self.replay_badge.text()) + 26) if self._replay_mode else 0
         fold_w = max(
             fm_fold.horizontalAdvance(self.fold_panels_button.text()),
@@ -295,12 +354,20 @@ class DoodleJumpCanvas(QWidget):
         self.best_label.setMinimumWidth(score_w)
         self.boost_label.setMinimumWidth(boost_w)
         self.fold_panels_button.setMinimumWidth(fold_w)
+        if trial_vis:
+            self.trial_badge.setMinimumWidth(trial_w)
         if self._replay_mode:
             self.replay_badge.setMinimumWidth(replay_w)
 
         inner_w = max(80, hud_w - 24)
         single_row_w = (
-            score_w + 10 + boost_w + 10 + fold_w + ((10 + replay_w) if self._replay_mode else 0)
+            score_w
+            + 10
+            + boost_w
+            + 10
+            + fold_w
+            + ((10 + trial_w) if trial_vis else 0)
+            + ((10 + replay_w) if self._replay_mode else 0)
         )
         win = self.window()
         win_w = win.width() if win is not None else self.width()
@@ -308,7 +375,7 @@ class DoodleJumpCanvas(QWidget):
 
         if should_wrap != self._hud_wrapped:
             self._hud_wrapped = should_wrap
-            for w in (self.boost_label, self.replay_badge, self.fold_panels_button):
+            for w in (self.trial_badge, self.boost_label, self.replay_badge, self.fold_panels_button):
                 self._hud_row1.removeWidget(w)
                 self._hud_row2.removeWidget(w)
             while self._hud_row2.count():
@@ -318,20 +385,25 @@ class DoodleJumpCanvas(QWidget):
             if should_wrap:
                 self.fold_panels_button.setParent(self.top_hud)
                 self._hud_row1.addWidget(self.fold_panels_button)
+                self.trial_badge.setParent(self._hud_row2_widget)
                 self.boost_label.setParent(self._hud_row2_widget)
                 self.replay_badge.setParent(self._hud_row2_widget)
+                self._hud_row2.addWidget(self.trial_badge)
                 self._hud_row2.addWidget(self.boost_label)
                 self._hud_row2.addStretch(1)
                 self._hud_row2.addWidget(self.replay_badge)
                 self._hud_row2_widget.show()
             else:
                 self._hud_row2_widget.hide()
+                self.trial_badge.setParent(self.top_hud)
                 self.boost_label.setParent(self.top_hud)
                 self.replay_badge.setParent(self.top_hud)
                 self.fold_panels_button.setParent(self.top_hud)
+                self._hud_row1.addWidget(self.trial_badge)
                 self._hud_row1.addWidget(self.boost_label)
                 self._hud_row1.addWidget(self.replay_badge)
                 self._hud_row1.addWidget(self.fold_panels_button)
+            self.trial_badge.setVisible(trial_vis)
             self.replay_badge.setVisible(self._replay_mode)
 
         row1_h = max(42, fm_score.height() + fm_best.height() + 2)
@@ -433,14 +505,40 @@ class DoodleJumpCanvas(QWidget):
         world_h = raw_h if raw_h > 1.0 else WORLD_HEIGHT
         cam_y = _safe_float(snap.get("camera_y"), 0.0)
 
-        top_pad = float(self._hud_height + 18)
+        top_pad = float(self._hud_height + 16)
         bot_pad = 12.0
         avail_w = max(80.0, vw - 24.0)
         avail_h = max(120.0, vh - top_pad - bot_pad)
-        scale = min(avail_w / world_w, avail_h / world_h)
+
+        # Right-bottom Concentric Alpha Target Ring (`동심원`) geometry
+        ring_margin = 12.0
+        ring_side = max(124.0, min(214.0, min(vw * 0.27, avail_h * 0.50)))
+        ring_w = ring_side
+        ring_h = min(max(136.0, avail_h), ring_side + 28.0)
+        ring_rect = QRectF(
+            max(ring_margin, vw - ring_w - ring_margin),
+            max(top_pad, vh - ring_h - ring_margin),
+            ring_w,
+            ring_h,
+        )
+        self._concentric_ring_rect = ring_rect
+
+        # Center Doodle Jump climbing lane cleanly, shifting gently left on narrow viewports
+        # so the right-bottom Concentric Ring never blocks the jumping Doodle monster.
+        lane_max_w = avail_w
+        if vw >= 480.0 and (ring_rect.left() - 22.0) >= 200.0:
+            # Prefer full height scale when centered fits, otherwise fit comfortably beside ring
+            ideal_play_w = world_w * (avail_h / world_h)
+            if (vw - ideal_play_w) * 0.5 + ideal_play_w > ring_rect.left() - 10.0:
+                lane_max_w = max(200.0, min(avail_w, ring_rect.left() - 22.0))
+        scale = min(lane_max_w / world_w, avail_h / world_h)
         play_w = world_w * scale
         play_h = world_h * scale
-        ox = (vw - play_w) * 0.5
+        centered_ox = (vw - play_w) * 0.5
+        if centered_ox + play_w > ring_rect.left() - 10.0 and vw >= 440.0:
+            ox = max(12.0, ring_rect.left() - 10.0 - play_w)
+        else:
+            ox = centered_ox
         oy = top_pad + (avail_h - play_h) * 0.5
         play_rect = QRectF(ox, oy, play_w, play_h)
 
@@ -627,12 +725,23 @@ class DoodleJumpCanvas(QWidget):
                 subtitle="Press P to resume  ·  Boost jump height by raising posterior 8–12 Hz alpha",
                 accent=QColor("#F59E0B"),
             )
+        elif state == "trial_complete":
+            btn_lbl = str(snap.get("button_label") or "Trial")
+            attempt = max(1, _safe_int(snap.get("condition_attempt"), 1))
+            pid = str(snap.get("participant_id") or "P1")
+            self._paint_center_banner(
+                painter,
+                play_rect,
+                title=f"{btn_lbl.upper()} #{attempt} COMPLETE  ·  {_safe_int(snap.get('score'), 0):,} m",
+                subtitle=f"Participant {pid} · Saved in chronological order · Press Without Aid or With Aid for next run",
+                accent=QColor("#14B8A6"),
+            )
         elif state == "game_over":
             self._paint_center_banner(
                 painter,
                 play_rect,
                 title=f"ROUND COMPLETE  ·  {_safe_int(snap.get('score'), 0):,} m",
-                subtitle="Press Space or click Start Round to climb again",
+                subtitle="PressWithout Aid / With Aid for 60 s run, or Space / Start Round for free climb".replace("PressWithout", "Press Without"),
                 accent=QColor("#10B981"),
             )
         elif state == "idle" and (not self._replay_mode or self._render_mode):
@@ -640,7 +749,7 @@ class DoodleJumpCanvas(QWidget):
                 painter,
                 play_rect,
                 title="DOODLE JUMP NEUROFEEDBACK",
-                subtitle="Calibrate (20 s) or press Space to start · ←/→ or A/D to steer",
+                subtitle="Press Without Aid or With Aid (60 s), or Calibrate (20 s) / Space to climb",
                 accent=QColor("#00D4FF"),
             )
 
@@ -653,6 +762,9 @@ class DoodleJumpCanvas(QWidget):
         if self.hasFocus():
             painter.setPen(QPen(QColor("#0a84ff"), 2.0))
             painter.drawRoundedRect(play_rect.adjusted(-1.0, -1.0, 1.0, 1.0), 15.0, 15.0)
+
+        # Paint the Concentric Alpha Target Ring (`동심원`) on the right bottom
+        self._paint_concentric_ring(painter, ring_rect, snap)
 
     def _paint_center_banner(
         self,
@@ -704,6 +816,201 @@ class DoodleJumpCanvas(QWidget):
                 3.5,
                 3.5,
             )
+
+    def _paint_concentric_ring(
+        self,
+        painter: QPainter,
+        ring_rect: QRectF,
+        snap: dict[str, Any],
+    ) -> None:
+        """Paint the right-bottom Concentric Alpha Target Ring (`동심원`) with Without-Aid masking."""
+        if ring_rect.width() < 64.0 or ring_rect.height() < 64.0:
+            return
+        painter.save()
+        aid_visible = bool(snap.get("aid_visible", True))
+        trial_mode = str(snap.get("trial_mode") or "free")
+        signal_ok = bool(snap.get("signal_ok", True))
+        radius_norm = max(0.0, min(1.0, _safe_float(snap.get("ring_radius_norm"), 0.22)))
+        zone = str(snap.get("ring_zone") or classify_ring_zone(radius_norm))
+        boost_u = max(0.0, min(1.0, _safe_float(snap.get("boost_u"), 0.0)))
+        boost_active = bool(
+            snap.get("boost_active", signal_ok and (zone == "in_ring" or boost_u >= ALPHA_UPDRAFT_THRESHOLD))
+        )
+        raw_alpha = snap.get("alpha_uv2")
+        if raw_alpha is None:
+            raw_alpha = snap.get("oz_uv2")
+        alpha_uv2: Optional[float] = (
+            float(raw_alpha)
+            if isinstance(raw_alpha, (int, float)) and not isinstance(raw_alpha, bool) and math.isfinite(float(raw_alpha))
+            else None
+        )
+        ring_in_uv2 = max(0.1, _safe_float(snap.get("ring_in_uv2"), 11.3))
+        ring_out_uv2 = max(ring_in_uv2 * 1.1, _safe_float(snap.get("ring_out_uv2"), 25.0))
+
+        # Card container
+        border_col = (
+            QColor("#3B82F6")
+            if not aid_visible
+            else (QColor("#2DD4BF") if (signal_ok and zone == "in_ring") else QColor(148, 163, 184, 110))
+        )
+        painter.setPen(QPen(border_col, 1.4))
+        painter.setBrush(QColor(8, 19, 36, 232))
+        painter.drawRoundedRect(ring_rect, 14.0, 14.0)
+
+        # Header title
+        if not aid_visible or trial_mode == "without_aid":
+            hdr_txt = "WITHOUT AID · 원 가림"
+            hdr_col = QColor("#93C5FD")
+        elif trial_mode == "with_aid":
+            hdr_txt = "WITH AID · 동심원"
+            hdr_col = QColor("#5EEAD4")
+        else:
+            hdr_txt = "CONCENTRIC RING · 8–12 Hz"
+            hdr_col = QColor("#E2E8F0")
+        painter.setFont(ui_font(10, QFont.Weight.Bold))
+        painter.setPen(hdr_col)
+        painter.drawText(
+            QRectF(ring_rect.left() + 8.0, ring_rect.top() + 5.0, ring_rect.width() - 16.0, 16.0),
+            Qt.AlignmentFlag.AlignCenter,
+            hdr_txt,
+        )
+
+        if not aid_visible:
+            # WITHOUT AID: strictly mask concentric target annulus & live radius circle
+            mask_box = QRectF(
+                ring_rect.left() + 10.0,
+                ring_rect.top() + 24.0,
+                max(24.0, ring_rect.width() - 20.0),
+                max(24.0, ring_rect.height() - 34.0),
+            )
+            painter.setPen(QPen(QColor("#64748B"), 1.3, Qt.PenStyle.DashLine))
+            painter.setBrush(QColor(15, 23, 42, 245))
+            painter.drawRoundedRect(mask_box, 10.0, 10.0)
+
+            cx_m = mask_box.center().x()
+            cy_m = mask_box.center().y() - 14.0
+            r_ic = min(mask_box.width(), mask_box.height()) * 0.21
+            painter.setPen(QPen(QColor("#64748B"), 1.8, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(cx_m, cy_m), r_ic, r_ic)
+            painter.drawEllipse(QPointF(cx_m, cy_m), r_ic * 0.54, r_ic * 0.54)
+            painter.drawLine(QPointF(cx_m - r_ic, cy_m + r_ic), QPointF(cx_m + r_ic, cy_m - r_ic))
+
+            painter.setFont(ui_font(10, QFont.Weight.Bold))
+            painter.setPen(QColor("#F8FAFC"))
+            painter.drawText(
+                QRectF(mask_box.left() + 6.0, cy_m + r_ic + 4.0, mask_box.width() - 12.0, 16.0),
+                Qt.AlignmentFlag.AlignCenter,
+                "Ring Hidden (원 가림)",
+            )
+            painter.setFont(ui_font(9))
+            painter.setPen(QColor("#94A3B8"))
+            painter.drawText(
+                QRectF(mask_box.left() + 6.0, cy_m + r_ic + 19.0, mask_box.width() - 12.0, 24.0),
+                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                "Monster still boosts on alpha!",
+            )
+            painter.restore()
+            return
+
+        # WITH AID / FREE PLAY: 3-zone Concentric Circle (`동심원`) matching user diagram
+        top_y = ring_rect.top() + 23.0
+        bot_y = ring_rect.bottom() - 22.0
+        avail_w = max(32.0, ring_rect.width() - 16.0)
+        avail_h = max(32.0, bot_y - top_y)
+        max_r = max(18.0, min(avail_w, avail_h) * 0.47)
+        cx = ring_rect.center().x()
+        cy = top_y + avail_h * 0.5
+
+        r_out_px = max_r * R_OUT
+        r_in_px = max_r * R_IN
+
+        in_sweet_spot = signal_ok and zone == "in_ring"
+        if in_sweet_spot:
+            glow = 0.5 + 0.5 * math.sin(self._anim_phase)
+            teal_ring = QColor(
+                int(16 + 12 * glow),
+                int(120 + 42 * glow),
+                int(146 + 34 * glow),
+            )
+        else:
+            teal_ring = QColor("#155E75")  # Deep teal matching user reference diagram
+
+        outer_fill = QColor("#F8FAFC")
+        inner_fill = QColor("#FFFFFF")
+        outline_col = QColor("#0F172A")
+
+        # 1) Outer overshoot ring background (white/crisp matching reference diagram)
+        painter.setPen(QPen(outline_col, 1.4))
+        painter.setBrush(outer_fill)
+        painter.drawEllipse(QPointF(cx, cy), max_r, max_r)
+
+        # 2) Middle deep-teal concentric target annulus [R_IN, R_OUT]
+        outer_ring_path = QPainterPath()
+        outer_ring_path.addEllipse(QPointF(cx, cy), r_out_px, r_out_px)
+        inner_hole_path = QPainterPath()
+        inner_hole_path.addEllipse(QPointF(cx, cy), r_in_px, r_in_px)
+        annulus_path = outer_ring_path.subtracted(inner_hole_path)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(teal_ring)
+        painter.drawPath(annulus_path)
+
+        painter.setPen(QPen(outline_col, 1.3))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(QPointF(cx, cy), r_out_px, r_out_px)
+        painter.setBrush(inner_fill)
+        painter.drawEllipse(QPointF(cx, cy), r_in_px, r_in_px)
+
+        # 3) Live modulated alpha circle r(t)
+        live_r_px = max(5.0, radius_norm * max_r)
+        if not signal_ok:
+            live_col = QColor("#DC2626")
+            foot_col = QColor("#FCA5A5")
+            zone_txt = "SIGNAL HOLD"
+        elif zone == "in_ring":
+            live_col = QColor("#F59E0B") if boost_active else QColor("#0D9488")
+            foot_col = QColor("#5EEAD4")
+            zone_txt = "IN RING · BOOST!"
+        elif zone == "overshoot":
+            live_col = QColor("#EA580C")
+            foot_col = QColor("#FDBA74")
+            zone_txt = "OVERSHOOT"
+        else:
+            live_col = QColor("#0284C7")
+            foot_col = QColor("#7DD3FC")
+            zone_txt = "UNDER RING"
+
+        grad = QRadialGradient(QPointF(cx, cy), max(live_r_px, 6.0))
+        c0 = QColor(live_col)
+        c0.setAlpha(24)
+        c1 = QColor(live_col)
+        c1.setAlpha(110 if in_sweet_spot else 78)
+        grad.setColorAt(0.0, c0)
+        grad.setColorAt(1.0, c1)
+
+        painter.setPen(QPen(live_col, 2.8 if in_sweet_spot else 2.2))
+        painter.setBrush(QBrush(grad))
+        painter.drawEllipse(QPointF(cx, cy), live_r_px, live_r_px)
+
+        # Center readout inside inner white circle
+        painter.setPen(QColor("#0F172A"))
+        painter.setFont(mono_font(10, QFont.Weight.Bold))
+        val_txt = "—" if alpha_uv2 is None else f"{alpha_uv2:.1f}µV²"
+        painter.drawText(
+            QRectF(cx - r_in_px - 8.0, cy - 8.0, (r_in_px + 8.0) * 2.0, 16.0),
+            Qt.AlignmentFlag.AlignCenter,
+            val_txt,
+        )
+
+        # Footer zone & target range readout
+        painter.setFont(mono_font(9, QFont.Weight.DemiBold))
+        painter.setPen(foot_col)
+        painter.drawText(
+            QRectF(ring_rect.left() + 6.0, ring_rect.bottom() - 19.0, ring_rect.width() - 12.0, 15.0),
+            Qt.AlignmentFlag.AlignCenter,
+            f"{zone_txt} [{ring_in_uv2:.1f}–{ring_out_uv2:.1f}]",
+        )
+        painter.restore()
 
 
 __all__ = ["DoodleJumpCanvas"]

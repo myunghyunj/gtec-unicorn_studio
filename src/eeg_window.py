@@ -334,6 +334,7 @@ class ViewerWindow(QWidget):
         native_keys = QKeySequence.SequenceFormat.NativeText
         self.toolbar_surface = GlassSurface(radius=0, solid=True, border_edge="bottom")
         self.toolbar_surface.setObjectName("workspaceToolbar")
+        self.toolbar_surface.setProperty("topBar", True)
         self.toolbar_surface.setFixedHeight(m["toolbarHeight"])
         tools = QHBoxLayout(self.toolbar_surface)
         tools.setSpacing(m["controlGap"])

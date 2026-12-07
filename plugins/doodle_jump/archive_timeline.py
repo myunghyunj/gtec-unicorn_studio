@@ -38,11 +38,29 @@ from gteg_format import ALPHA_10HZ_COLUMNS, GtegSession
 from nf_doodle_replay import resolve_gteg_channel_layout
 
 if __package__:
-    from .engine import SENSITIVITY_PRESETS, WORLD_WIDTH, DoodleJumpEngine
+    from .engine import ALPHA_UPDRAFT_THRESHOLD, SENSITIVITY_PRESETS, WORLD_WIDTH, DoodleJumpEngine
+    from .protocol import (
+        ANCHOR_LOW_RADIUS,
+        ChronologicalRunStore,
+        anchors_from_baseline_and_sensitivity,
+        classify_ring_zone,
+        compute_normalized_radius,
+        ring_band_uv2,
+    )
     from .session_tape import enrich_gteg_with_game_session
+    from .spectrogram_buffer import ArchiveStftCache, DEFAULT_SPAN_S, SpectrogramSnapshot
 else:
-    from engine import SENSITIVITY_PRESETS, WORLD_WIDTH, DoodleJumpEngine  # type: ignore[no-redef]
+    from engine import ALPHA_UPDRAFT_THRESHOLD, SENSITIVITY_PRESETS, WORLD_WIDTH, DoodleJumpEngine  # type: ignore[no-redef]
+    from protocol import (  # type: ignore[no-redef]
+        ANCHOR_LOW_RADIUS,
+        ChronologicalRunStore,
+        anchors_from_baseline_and_sensitivity,
+        classify_ring_zone,
+        compute_normalized_radius,
+        ring_band_uv2,
+    )
     from session_tape import enrich_gteg_with_game_session  # type: ignore[no-redef]
+    from spectrogram_buffer import ArchiveStftCache, DEFAULT_SPAN_S, SpectrogramSnapshot  # type: ignore[no-redef]
 
 
 def _finite_pos(val: Any, fallback: float) -> float:
@@ -406,6 +424,127 @@ class _ArchiveTimeline:
         self._warmup_template["pause_reason"] = ""
         self._warmup_template["guard_mode"] = self.guard_mode
 
+        # 5. Reconstruct chronological Without-Aid / With-Aid run log & active trial intervals
+        proto_payload = game_meta.get("protocol_runs") if isinstance(game_meta, dict) else None
+        self.protocol_run_store: ChronologicalRunStore = ChronologicalRunStore.from_manifest_payload(
+            proto_payload if isinstance(proto_payload, dict) else None
+        )
+        self._aid_trial_intervals: list[tuple[float, float, str, str, str, int]] = []
+        open_aid_trial: Optional[tuple[float, str, str, str, int]] = None
+        for ev in session.events:
+            phase = str(ev.get("phase") or "")
+            ev_m = ev.get("mono_s")
+            if not isinstance(ev_m, (int, float)) or not math.isfinite(ev_m):
+                continue
+            ev_mono = float(ev_m)
+            if phase == "AID_TRIAL_START":
+                cond_raw = str(ev.get("trial_condition") or ev.get("condition") or "").strip().lower()
+                cond = "without_aid" if "without" in cond_raw else "with_aid"
+                btn_lbl = str(ev.get("button_label") or ("Without Aid" if cond == "without_aid" else "With Aid"))
+                pid = str(ev.get("participant_id") or "P1")
+                att = int(ev.get("condition_attempt") or 1)
+                if open_aid_trial is not None:
+                    s0, c0, b0, p0, a0 = open_aid_trial
+                    self._aid_trial_intervals.append((s0, ev_mono, c0, b0, p0, a0))
+                open_aid_trial = (ev_mono, cond, btn_lbl, pid, att)
+            elif phase in ("AID_TRIAL_COMPLETE", "AID_TRIAL_ABORT"):
+                if open_aid_trial is not None:
+                    s0, c0, b0, p0, a0 = open_aid_trial
+                    open_aid_trial = None
+                    self._aid_trial_intervals.append((s0, max(s0, ev_mono), c0, b0, p0, a0))
+                if phase == "AID_TRIAL_COMPLETE" and not proto_payload:
+                    cond_raw = str(ev.get("trial_condition") or ev.get("condition") or "").strip().lower()
+                    cond = "without_aid" if "without" in cond_raw else "with_aid"
+                    self.protocol_run_store.record_completed_run(
+                        condition=cond,
+                        participant_id=str(ev.get("participant_id") or "P1"),
+                        distance_m=float(ev.get("distance_m") or 0.0),
+                        duration_active_s=60.0,
+                        in_zone_pct=float(ev.get("in_zone_pct") or 0.0),
+                        boost_pulse_count=int(ev.get("boost_pulse_count") or 0),
+                        completed_mono_s=ev_mono,
+                        completed_utc_iso=str(ev.get("wall_utc_iso") or ""),
+                    )
+        if open_aid_trial is not None:
+            s0, c0, b0, p0, a0 = open_aid_trial
+            self._aid_trial_intervals.append((s0, self.start_mono_s + self.duration_s + 1.0, c0, b0, p0, a0))
+
+        # 6. Precompute gap-honest 10 Hz STFT spectrogram cache & boost pulse intervals
+        if self.n_samples > 0:
+            oz_raw_col = self.raw_eeg[:, self._oz_col].astype(np.float64)
+            mean_raw_col = (
+                self.raw_eeg[:, self._po7_col].astype(np.float64)
+                + oz_raw_col
+                + self.raw_eeg[:, self._po8_col].astype(np.float64)
+            ) / 3.0
+            c_u32_stft = getattr(session, "counters_u32", None)
+            if c_u32_stft is not None and len(c_u32_stft) >= self.n_samples:
+                cnt_stft = np.asarray(c_u32_stft[: self.n_samples], dtype=np.float64)
+            else:
+                cnt_stft = self.raw_eeg[:, self._counter_col].astype(np.float64)
+            val_stft = self.raw_eeg[:, self._validation_col].astype(np.float64)
+            if self._sample_monos is not None:
+                monos_stft = self._sample_monos
+            else:
+                monos_stft = self.start_mono_s + (np.arange(self.n_samples, dtype=np.float64) + 1.0) / self.fs_hz
+        else:
+            oz_raw_col = mean_raw_col = cnt_stft = val_stft = monos_stft = np.empty(0, dtype=np.float64)
+
+        self._stft_cache = ArchiveStftCache(
+            oz_raw=oz_raw_col,
+            mean_raw=mean_raw_col,
+            counters=cnt_stft,
+            validations=val_stft,
+            sample_monos=monos_stft,
+            sampling_rate=self.fs_hz,
+        )
+        self._boost_intervals_mono: tuple[tuple[float, float], ...] = self._extract_boost_intervals_mono()
+
+    def _extract_boost_intervals_mono(self) -> tuple[tuple[float, float], ...]:
+        intervals: list[tuple[float, float]] = []
+        open_m: Optional[float] = None
+        last_m: float = self.start_mono_s
+        for st, m in zip(self.states, self.state_monos):
+            sig_ok = bool(st.get("signal_ok", True))
+            b_flag = st.get("boost_active")
+            bu = float(st.get("boost_u") or 0.0)
+            active = sig_ok and (bool(b_flag) if isinstance(b_flag, bool) else (bu >= ALPHA_UPDRAFT_THRESHOLD))
+            if active:
+                if open_m is None:
+                    open_m = m
+                last_m = m
+            elif open_m is not None:
+                end_m = max(open_m + 0.08, min(m, last_m + 0.12))
+                intervals.append((open_m, end_m))
+                open_m = None
+        if open_m is not None:
+            intervals.append((open_m, max(open_m + 0.08, last_m + 0.05)))
+        if not intervals:
+            for ev in self.session.events:
+                if str(ev.get("phase") or "") == "ALPHA_BOOST":
+                    em = ev.get("mono_s")
+                    if isinstance(em, (int, float)) and math.isfinite(em):
+                        intervals.append((float(em) - 0.08, float(em) + 0.12))
+        return tuple(intervals)
+
+    def spectrogram_at(
+        self,
+        target_mono_s: float,
+        *,
+        channel_mode: Optional[str] = None,
+        span_s: float = DEFAULT_SPAN_S,
+    ) -> SpectrogramSnapshot:
+        """Return the synchronized `2–25 Hz` STFT `8–12 Hz` alpha pulse-train snapshot at `target_mono_s`."""
+        ch = str(channel_mode or self.channel_mode)
+        if ch not in ("oz", "posterior_mean"):
+            ch = "oz"
+        return self._stft_cache.snapshot_at(
+            target_mono_s,
+            channel_mode=ch,
+            span_s=span_s,
+            boost_intervals_mono=self._boost_intervals_mono,
+        )
+
     def slice_canonical_frame(self, i0: int, i1: int) -> tuple[np.ndarray, np.ndarray]:
         """Return canonical ``(eeg_8, telemetry_9)`` slice for rows ``[i0:i1)``, preserving ``counters_u32``."""
         chunk = self.raw_eeg[i0:i1]
@@ -522,9 +661,11 @@ class _ArchiveTimeline:
                         x1 = float(nxt.get("player_x", x0))
                         if abs(x1 - x0) <= 0.5 * world_w:
                             snap["player_x"] = x0 + u * (x1 - x0)
-                        for k in ("player_y", "player_vy", "camera_y", "boost_u", "aura_level"):
+                        for k in ("player_y", "player_vy", "camera_y", "boost_u", "aura_level", "ring_radius_norm", "trial_remaining_s", "trial_elapsed_s"):
                             if isinstance(snap.get(k), (int, float)) and isinstance(nxt.get(k), (int, float)):
                                 snap[k] = float(snap[k]) + u * (float(nxt[k]) - float(snap[k]))
+                        if isinstance(snap.get("ring_radius_norm"), (int, float)):
+                            snap["ring_zone"] = classify_ring_zone(float(snap["ring_radius_norm"]))
                         nxt_plats = {p[0]: p for p in nxt.get("platforms", []) if len(p) >= 5}
                         interp_plats = []
                         for p in snap.get("platforms", []):
@@ -608,6 +749,59 @@ class _ArchiveTimeline:
         snap.setdefault("sensitivity", sens)
         snap.setdefault("baseline_uv2", self.base_uv2)
         snap.setdefault("target_uv2", self.target_uv2)
+
+        # Backfill concentric ring & Without-Aid / With-Aid fields when replaying older .gteg files
+        if "trial_mode" not in snap:
+            matched_aid = None
+            for iv_s, iv_e, iv_c, iv_b, iv_p, iv_a in self._aid_trial_intervals:
+                if iv_s <= target_mono <= iv_e:
+                    matched_aid = (iv_c, iv_b, iv_p, iv_a)
+                    break
+            if matched_aid is not None:
+                iv_c, iv_b, iv_p, iv_a = matched_aid
+                snap["trial_mode"] = iv_c
+                snap["aid_visible"] = (iv_c != "without_aid")
+                snap["button_label"] = iv_b
+                snap["participant_id"] = iv_p
+                snap["condition_attempt"] = iv_a
+            else:
+                snap["trial_mode"] = "free"
+                snap["aid_visible"] = True
+        else:
+            snap.setdefault("aid_visible", str(snap.get("trial_mode")) != "without_aid")
+
+        if "ring_in_uv2" not in snap or "ring_out_uv2" not in snap:
+            r_lo, r_sp = SENSITIVITY_PRESETS.get(sens, SENSITIVITY_PRESETS["balanced"])
+            p_lo, p_hi = anchors_from_baseline_and_sensitivity(float(snap.get("baseline_uv2") or self.base_uv2), r_lo, r_sp)
+            ri_u, ro_u = ring_band_uv2(p_lo, p_hi)
+            snap.setdefault("p_low_uv2", round(p_lo, 4))
+            snap.setdefault("p_high_uv2", round(p_hi, 4))
+            snap.setdefault("ring_in_uv2", round(ri_u, 4))
+            snap.setdefault("ring_out_uv2", round(ro_u, 4))
+        if warming_up:
+            snap["ring_radius_norm"] = ANCHOR_LOW_RADIUS
+            snap["ring_zone"] = "under"
+        elif "ring_radius_norm" not in snap:
+            a_cur = snap.get("alpha_uv2")
+            if a_cur is None:
+                if ch_mode == "posterior_mean" and all(isinstance(snap.get(k), (int, float)) for k in ("po7_uv2", "oz_uv2", "po8_uv2")):
+                    a_cur = (float(snap["po7_uv2"]) + float(snap["oz_uv2"]) + float(snap["po8_uv2"])) / 3.0
+                else:
+                    a_cur = snap.get("oz_uv2")
+            if isinstance(a_cur, (int, float)) and math.isfinite(float(a_cur)):
+                r_norm = compute_normalized_radius(
+                    float(a_cur),
+                    float(snap.get("p_low_uv2") or self.base_uv2 * 0.72),
+                    float(snap.get("p_high_uv2") or self.base_uv2 * 2.8),
+                )
+            else:
+                r_norm = ANCHOR_LOW_RADIUS
+            snap["ring_radius_norm"] = round(r_norm, 4)
+            snap["ring_zone"] = classify_ring_zone(r_norm)
+        else:
+            snap.setdefault("ring_zone", classify_ring_zone(float(snap.get("ring_radius_norm") or ANCHOR_LOW_RADIUS)))
+
+        spec_snapshot = self.spectrogram_at(target_mono, channel_mode=ch_mode)
 
         ac_ptp = snap.get("posterior_ptp_uv")
         raw_ptp = snap.get("raw_ptp_uv")
@@ -705,6 +899,8 @@ class _ArchiveTimeline:
             "calibrating_progress": cal_progress,
             "calibrating_remaining_s": cal_remaining_s,
             "calibrating_detail": cal_detail,
+            "spectrogram": spec_snapshot,
+            "protocol_runs": self.protocol_run_store.runs,
         }
 
 

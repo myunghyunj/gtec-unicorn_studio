@@ -734,6 +734,11 @@ def summarize_doodle_session(gteg_path: Path | str) -> dict[str, Any]:
         float(100.0 * artifact_pause_count / n_game_states) if n_game_states > 0 else 0.0
     )
 
+    proto_raw = game_meta.get("protocol_runs")
+    protocol_runs: list[dict[str, Any]] = []
+    if isinstance(proto_raw, Mapping) and isinstance(proto_raw.get("runs"), list):
+        protocol_runs = [sanitize_for_json(dict(r)) for r in proto_raw["runs"] if isinstance(r, Mapping)]
+
     summary = {
         "gteg_path": str(src_path),
         "source_mode": source_mode,
@@ -761,6 +766,8 @@ def summarize_doodle_session(gteg_path: Path | str) -> dict[str, Any]:
         "artifact_pause_pct": artifact_pause_pct,
         "n_game_states": int(n_game_states),
         "n_events": len(events),
+        "protocol_run_count": len(protocol_runs),
+        "protocol_runs": protocol_runs,
     }
     return sanitize_for_json(summary)
 

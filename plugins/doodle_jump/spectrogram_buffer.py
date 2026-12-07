@@ -133,7 +133,7 @@ class PulseSpectrogramBuffer:
         self._trial_active = False
 
     def mark_gap(self) -> None:
-        """Insert a single idempotent `NaN` gap seam during `SIGNAL HOLD` without scrolling away clean trial data."""
+        """Insert a single idempotent `NaN` gap seam during `SIGNAL HOLD`."""
         self._last_counter = None
         if self._total_samples <= 0:
             return
@@ -198,9 +198,6 @@ class PulseSpectrogramBuffer:
             and math.isfinite(float(trial_elapsed_s))
             and float(trial_elapsed_s) > self._trial_sample_t + _TRIAL_STALL_SNAP_S
         ):
-            # Active trial wall clock advanced ahead of received EEG samples (pre-hold stall <= 2.0 s):
-            # insert an idempotent NaN seam without clobbering `self._last_counter` for the new frame,
-            # and snap sample timeline to `trial_elapsed_s`.
             if (
                 self._total_samples > 0
                 and not math.isnan(float(self._oz_buf[-1]))
@@ -256,7 +253,6 @@ class PulseSpectrogramBuffer:
                 self._last_counter = None
                 continue
             if self._last_counter is not None and not _is_contiguous_counter(self._last_counter, cnt):
-                # Insert explicit NaN gap marker so STFT never bridges across dropped packets
                 oz_out.append(math.nan)
                 mean_out.append(math.nan)
             self._last_counter = cnt
@@ -279,7 +275,6 @@ class PulseSpectrogramBuffer:
         """Compute (or reuse cached) 10 Hz STFT snapshot over the latest `window_s` seconds."""
         eff_span = min(self._span_s, max(4.0, float(window_s))) if window_s is not None else self._span_s
 
-        # Convert trial-relative boost intervals `[t0, t1]` into live-window coordinates `[-eff_span, 0]`
         rel_intervals: list[tuple[float, float]] = []
         if boost_intervals and elapsed_trial_s is not None and math.isfinite(elapsed_trial_s):
             now_t = float(elapsed_trial_s)
@@ -328,7 +323,7 @@ class PulseSpectrogramBuffer:
                 span_s=eff_span,
                 channel_mode=self._channel_mode,
                 is_trial_frozen=False,
-                label="Live STFT (warming up 1.0 s window)",
+                label="Live STFT (warming up 1.0 s)",
             )
             self._cached_live = snap
             return snap
@@ -402,7 +397,7 @@ class PulseSpectrogramBuffer:
             for a, b in boost_intervals
             if float(b) > float(a)
         )
-        _full_f, fmask_default, freqs_crop, _alpha_m, _df = self._frequency_axes()
+        _full_f, _fmask_default, freqs_crop, _alpha_m, _df = self._frequency_axes()
         src_buf = self._oz_buf if self._channel_mode == "oz" else self._mean_buf
 
         if self._trial_has_session:
@@ -500,7 +495,6 @@ class PulseSpectrogramBuffer:
             self._frozen_trial = frozen
             return frozen
 
-        # Direct standalone buffer freeze (without `begin_trial()`): use exact `dur` without 4.0 s floor
         need_samples = min(self._max_samples, int(round(dur * self._fs)) + SPEC_WIN_SAMPLES)
         avail = min(need_samples, self._total_samples)
         if avail < SPEC_WIN_SAMPLES:
@@ -566,9 +560,190 @@ class PulseSpectrogramBuffer:
         return frozen
 
 
+class ArchiveStftCache:
+    """Precomputed gap-honest 10 Hz STFT cache for O(log N) `.gteg` replay & `.mp4` rendering."""
+
+    def __init__(
+        self,
+        *,
+        oz_raw: np.ndarray,
+        mean_raw: np.ndarray,
+        counters: np.ndarray,
+        validations: np.ndarray,
+        sample_monos: np.ndarray,
+        sampling_rate: float = FS_HZ,
+    ) -> None:
+        self._fs = float(sampling_rate) if math.isfinite(float(sampling_rate)) and sampling_rate > 0 else FS_HZ
+        full_freq = np.fft.rfftfreq(SPEC_WIN_SAMPLES, 1.0 / self._fs)
+        fmask = (full_freq >= SPEC_FMIN_HZ) & (full_freq <= SPEC_FMAX_HZ)
+        alpha_mask = (full_freq >= ALPHA_FMIN_HZ) & (full_freq <= ALPHA_FMAX_HZ)
+        self._freqs_hz = np.asarray(full_freq[fmask], dtype=np.float64)
+        df = float(full_freq[1] - full_freq[0]) if len(full_freq) > 1 else 1.0
+
+        n = min(len(oz_raw), len(mean_raw), len(counters), len(validations), len(sample_monos))
+        if n < SPEC_WIN_SAMPLES:
+            self._center_monos = np.empty(0, dtype=np.float64)
+            self._psd_by_mode: dict[str, np.ndarray] = {
+                "oz": np.empty((0, len(self._freqs_hz)), dtype=np.float64),
+                "posterior_mean": np.empty((0, len(self._freqs_hz)), dtype=np.float64),
+            }
+            self._alpha_by_mode: dict[str, np.ndarray] = {
+                "oz": np.empty(0, dtype=np.float64),
+                "posterior_mean": np.empty(0, dtype=np.float64),
+            }
+            return
+
+        oz_stream: list[float] = []
+        mean_stream: list[float] = []
+        mono_stream: list[float] = []
+        last_cnt: Optional[float] = None
+        for r in range(n):
+            cnt = float(counters[r])
+            val = float(validations[r])
+            t_m = float(sample_monos[r])
+            if not math.isfinite(val) or val != 1.0 or not math.isfinite(cnt) or cnt < 0.0:
+                oz_stream.append(math.nan)
+                mean_stream.append(math.nan)
+                mono_stream.append(t_m)
+                last_cnt = None
+                continue
+            if last_cnt is not None and not _is_contiguous_counter(last_cnt, cnt):
+                prev_t = mono_stream[-1] if mono_stream else t_m
+                oz_stream.append(math.nan)
+                mean_stream.append(math.nan)
+                mono_stream.append(0.5 * (prev_t + t_m))
+            last_cnt = cnt
+            oz_stream.append(float(oz_raw[r]))
+            mean_stream.append(float(mean_raw[r]))
+            mono_stream.append(t_m)
+
+        oz_arr = np.asarray(oz_stream, dtype=np.float64)
+        mean_arr = np.asarray(mean_stream, dtype=np.float64)
+        mono_arr = np.asarray(mono_stream, dtype=np.float64)
+
+        if len(oz_arr) < SPEC_WIN_SAMPLES:
+            self._center_monos = np.empty(0, dtype=np.float64)
+            self._psd_by_mode = {
+                "oz": np.empty((0, len(self._freqs_hz)), dtype=np.float64),
+                "posterior_mean": np.empty((0, len(self._freqs_hz)), dtype=np.float64),
+            }
+            self._alpha_by_mode = {
+                "oz": np.empty(0, dtype=np.float64),
+                "posterior_mean": np.empty(0, dtype=np.float64),
+            }
+            return
+
+        hop = max(1, round(SPEC_WIN_SAMPLES * (1.0 - SPEC_OVERLAP)))
+        size = len(oz_arr)
+        skip = (size - SPEC_WIN_SAMPLES) % hop
+        half_win_s = 0.5 * (SPEC_WIN_SAMPLES - 1) / self._fs
+
+        self._psd_by_mode = {}
+        self._alpha_by_mode = {}
+        center_monos: Optional[np.ndarray] = None
+        end_monos: Optional[np.ndarray] = None
+
+        for mode_key, sig_arr in (("oz", oz_arr), ("posterior_mean", mean_arr)):
+            _rel_c, freq, density, _hop_s = short_time_psd(
+                sig_arr,
+                SPEC_WIN_SAMPLES,
+                self._fs,
+                last_sample=None,
+                overlap=SPEC_OVERLAP,
+            )
+            n_frames = len(_rel_c)
+            if center_monos is None:
+                end_indices = skip + np.arange(n_frames) * hop + (SPEC_WIN_SAMPLES - 1)
+                end_monos = np.asarray(mono_arr[end_indices], dtype=np.float64)
+                center_monos = end_monos - half_win_s
+            fm = (freq >= SPEC_FMIN_HZ) & (freq <= SPEC_FMAX_HZ)
+            am = (freq >= ALPHA_FMIN_HZ) & (freq <= ALPHA_FMAX_HZ)
+            dens_crop = density[:, fm]
+            valid_rows = np.isfinite(dens_crop).all(axis=1)
+            psd_db = np.full(dens_crop.shape, np.nan, dtype=np.float64)
+            if np.any(valid_rows):
+                psd_db[valid_rows] = 10.0 * np.log10(np.maximum(dens_crop[valid_rows], PSD_DB_FLOOR))
+            alpha_slice = density[:, am]
+            alpha_env = np.where(
+                np.isfinite(alpha_slice).all(axis=1),
+                np.sum(np.where(np.isfinite(alpha_slice), alpha_slice, 0.0), axis=1) * df,
+                np.nan,
+            )
+            self._psd_by_mode[mode_key] = psd_db
+            self._alpha_by_mode[mode_key] = alpha_env
+
+        self._end_monos = end_monos if end_monos is not None else np.empty(0, dtype=np.float64)
+        self._center_monos = center_monos if center_monos is not None else np.empty(0, dtype=np.float64)
+
+    def snapshot_at(
+        self,
+        target_mono_s: float,
+        *,
+        channel_mode: str = "oz",
+        span_s: float = DEFAULT_SPAN_S,
+        boost_intervals_mono: tuple[tuple[float, float], ...] = (),
+    ) -> SpectrogramSnapshot:
+        """Return the causal STFT snapshot at `target_mono_s` over `[target_mono_s - span_s, target_mono_s]`."""
+        mode = channel_mode if channel_mode in ("oz", "posterior_mean") else "oz"
+        eff_span = max(4.0, float(span_s)) if math.isfinite(float(span_s)) else DEFAULT_SPAN_S
+        t_now = float(target_mono_s) if math.isfinite(float(target_mono_s)) else 0.0
+
+        rel_boosts: list[tuple[float, float]] = []
+        for m0, m1 in boost_intervals_mono:
+            b0 = float(m0) - t_now
+            b1 = float(m1) - t_now
+            if b1 >= -eff_span and b0 <= 0.0 and b1 > b0:
+                rel_boosts.append((max(-eff_span, b0), min(0.0, b1)))
+
+        if len(self._center_monos) == 0:
+            return SpectrogramSnapshot(
+                times_s=np.empty(0, dtype=np.float64),
+                freqs_hz=self._freqs_hz,
+                psd_db=np.empty((0, len(self._freqs_hz)), dtype=np.float64),
+                alpha_band_uv2=np.empty(0, dtype=np.float64),
+                boost_intervals=tuple(rel_boosts),
+                span_s=eff_span,
+                channel_mode=mode,
+                is_trial_frozen=False,
+                label="Replay STFT (warming up 1.0 s)",
+            )
+
+        # Include only causal STFT windows whose final sample has arrived by `t_now`
+        hi = int(np.searchsorted(self._end_monos, t_now + 1e-9, side="right"))
+        if hi <= 0:
+            return SpectrogramSnapshot(
+                times_s=np.empty(0, dtype=np.float64),
+                freqs_hz=self._freqs_hz,
+                psd_db=np.empty((0, len(self._freqs_hz)), dtype=np.float64),
+                alpha_band_uv2=np.empty(0, dtype=np.float64),
+                boost_intervals=tuple(rel_boosts),
+                span_s=eff_span,
+                channel_mode=mode,
+                is_trial_frozen=False,
+                label="Replay STFT (warming up 1.0 s)",
+            )
+
+        lo = int(np.searchsorted(self._center_monos[:hi], t_now - eff_span - 1e-9, side="left"))
+        times_rel = np.clip(self._center_monos[lo:hi] - t_now, -eff_span, 0.0)
+        psd_slice = self._psd_by_mode[mode][lo:hi]
+        alpha_slice = self._alpha_by_mode[mode][lo:hi]
+        return SpectrogramSnapshot(
+            times_s=times_rel,
+            freqs_hz=self._freqs_hz,
+            psd_db=psd_slice,
+            alpha_band_uv2=alpha_slice,
+            boost_intervals=tuple(rel_boosts),
+            span_s=eff_span,
+            channel_mode=mode,
+            is_trial_frozen=False,
+            label=f"Replay STFT · {'Oz' if mode == 'oz' else 'PO7/Oz/PO8'}",
+        )
+
+
 __all__ = [
     "ALPHA_FMAX_HZ",
     "ALPHA_FMIN_HZ",
+    "ArchiveStftCache",
     "DEFAULT_SPAN_S",
     "PSD_DB_FLOOR",
     "PulseSpectrogramBuffer",

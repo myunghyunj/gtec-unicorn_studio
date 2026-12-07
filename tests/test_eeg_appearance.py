@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QStyle,
     QStyleOptionComboBox,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -1030,7 +1031,7 @@ class AppearanceTest(unittest.TestCase):
             motion.plot.vector = vec
             self.assertFalse(motion.plot.grab().isNull())
 
-    def test_import_toolbar_button_placement_glyph_and_hover_bubbles_across_all_buttons(self):
+    def test_import_toolbar_button_placement_glyph_and_hover_bubbles_only_on_top_bar_icons(self):
         for sym in ("_HoverBubble", "HoverBubbleManager", "install_hover_bubbles", "active_hover_bubble"):
             self.assertIs(getattr(eeg_toolbar, sym), getattr(eeg_controls, sym))
 
@@ -1146,13 +1147,20 @@ class AppearanceTest(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(viewer.import_button.is_hover_bubble_visible())
 
-        # Verify ALL button types (disabled Record ToolbarButton, MacPushButton, ElectrodeButton, CapsuleSwitch) show hover bubbles.
+        # Verify ALL top-bar icon ToolbarButtons (including disabled Record and detail gear icon) show hover bubbles.
+        viewer.toggle_detail(0)
+        detail = viewer.details[0]
+        self.app.processEvents()
         for button, expected_substr in (
             (viewer.record_button, "Record EEG"),
-            (viewer.map_view_button, "Electrode map"),
-            (viewer.montage.buttons[0], "Fz"),
-            (viewer.raw_button, "raw trace"),
+            (viewer.import_button, "Import .gteg"),
+            (viewer.freeze, "Pause display"),
+            (viewer.settings_button, "Viewer settings"),
+            (viewer.appearance_button, "appearance"),
+            (viewer.inspector_button, "Hide inspector"),
+            (detail.analysis_button, "Show analysis settings"),
         ):
+            self.assertTrue(HoverBubbleManager.is_bubble_button(button))
             send_hover_enter(button)
             bubble = active_hover_bubble()
             self.assertIsNotNone(bubble)
@@ -1161,22 +1169,119 @@ class AppearanceTest(unittest.TestCase):
             send_hover_leave(button)
             self.assertIsNone(active_hover_bubble())
 
+        # Non-icon buttons anywhere in the app (including top-bar segment/text buttons and plugin buttons like "Finish Cal")
+        # must NEVER show a hover bubble and must not have native QEvent.Type.ToolTip swallowed by HoverBubbleManager.
+        mgr = install_hover_bubbles()
+        self.assertIsNotNone(mgr)
+        viewer.retry_button.show()
+        viewer.exit_replay_button.show()
         viewer.show_raw(True)
+        doodle_plugin = viewer.plugin_host.open_plugin("doodle_jump", activate=True)
+        self.addCleanup(viewer.plugin_host.unmount_all)
+        self.assertIsNotNone(doodle_plugin)
+        doodle_ws = doodle_plugin.workspace
+        doodle_entry = viewer.plugin_host._find_entry(doodle_plugin)
+        self.assertIsNotNone(doodle_entry)
         self.app.processEvents()
-        send_hover_enter(viewer.auto_gain)
+
+        non_bubble_controls = (
+            viewer.map_view_button,
+            viewer.traces_view_button,
+            viewer.posterior_view_button,
+            doodle_entry.segment_button,
+            viewer.retry_button,
+            viewer.exit_replay_button,
+            *detail.mode_group.buttons(),
+            *detail.band_panel.preset.buttons(),
+            viewer.raw_button,
+            viewer.auto_gain,
+            detail.auto,
+            doodle_ws.calibrate_button,
+            doodle_ws.without_aid_button,
+            doodle_ws.with_aid_button,
+            doodle_ws.stop_trial_button,
+            doodle_ws.start_button,
+            doodle_ws.start_record_button,
+            doodle_ws.record_toggle_button,
+            doodle_ws.replay_button,
+            doodle_ws.export_video_button,
+            doodle_ws.canvas.fold_panels_button,
+        )
+        for ctrl in non_bubble_controls:
+            self.assertFalse(HoverBubbleManager.is_bubble_button(ctrl))
+            self.assertEqual(HoverBubbleManager.resolve_text(ctrl), "")
+            self.assertFalse(mgr.show_for(ctrl))
+            send_hover_enter(ctrl)
+            self.assertIsNone(active_hover_bubble())
+            tip_ev = QHelpEvent(
+                QEvent.Type.ToolTip,
+                ctrl.rect().center(),
+                ctrl.mapToGlobal(ctrl.rect().center()),
+            )
+            self.assertFalse(mgr.eventFilter(ctrl, tip_ev))
+            send_hover_leave(ctrl)
+
+        # Explicitly verify "Finish Calibration" active calibration state on Doodle Jump button never produces a bubble.
+        doodle_ws.toggle_calibration()
+        self.app.processEvents()
+        self.assertEqual(doodle_ws.calibrate_button.text(), "Finish Calibration")
+        send_hover_enter(doodle_ws.calibrate_button)
+        self.assertIsNone(active_hover_bubble())
+        send_hover_leave(doodle_ws.calibrate_button)
+        doodle_ws.toggle_calibration()
+        self.app.processEvents()
+
+        # Verify MontageView electrode buttons also never show a hover bubble.
+        viewer.show_raw(False)
+        self.app.processEvents()
+        for elec_btn in viewer.montage.buttons:
+            self.assertFalse(HoverBubbleManager.is_bubble_button(elec_btn))
+            send_hover_enter(elec_btn)
+            self.assertIsNone(active_hover_bubble())
+            send_hover_leave(elec_btn)
+
+        # Entering a non-icon button dismisses an active top-bar icon bubble even without a prior Leave event,
+        # and WindowDeactivate also dismisses an active top-bar icon bubble.
+        send_hover_enter(viewer.import_button)
         self.assertIsNotNone(active_hover_bubble())
-        self.assertIn("Automatic", active_hover_bubble().text)
+        send_hover_enter(viewer.map_view_button)
+        self.assertIsNone(active_hover_bubble())
+
+        send_hover_enter(viewer.import_button)
+        self.assertIsNotNone(active_hover_bubble())
         QApplication.sendEvent(window, QEvent(QEvent.Type.WindowDeactivate))
         self.assertIsNone(active_hover_bubble())
 
-        # Screen-edge horizontal clamping, bottom-edge pointer flip, and anchor destruction safety.
+        # Boundary checks:
+        # 1. A ToolbarButton placed outside a top bar (e.g., in footer_surface) must NOT get a hover bubble.
+        stray_footer_icon = ToolbarButton("gearshape", "Footer gear", parent=viewer.footer_surface)
+        stray_footer_icon.show()
+        self.app.processEvents()
+        self.assertFalse(HoverBubbleManager.is_bubble_button(stray_footer_icon))
+        send_hover_enter(stray_footer_icon)
+        self.assertIsNone(active_hover_bubble())
+        stray_footer_icon.deleteLater()
+
+        # 2. A plain QToolButton placed on workspaceToolbar without hoverBubbleEnabled must NOT get a hover bubble.
+        plain_tool = QToolButton(viewer.toolbar_surface)
+        plain_tool.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        plain_tool.setToolTip("Plain tool button")
+        plain_tool.show()
+        self.app.processEvents()
+        self.assertFalse(HoverBubbleManager.is_bubble_button(plain_tool))
+        send_hover_enter(plain_tool)
+        self.assertIsNone(active_hover_bubble())
+        plain_tool.deleteLater()
+        detail.close()
+
+        # Screen-edge horizontal clamping, bottom-edge pointer flip, dynamic disable, and anchor destruction safety.
         edge_host = QWidget()
+        edge_host.setProperty("topBar", True)
         self.addCleanup(self.close_window, edge_host)
-        edge_btn = MacPushButton("Bottom edge action", edge_host)
-        edge_btn.setToolTip("Clamped near bottom right corner")
-        edge_btn.setGeometry(0, 0, 120, 28)
+        edge_btn = ToolbarButton("gearshape", "Clamped near bottom right corner", parent=edge_host)
+        edge_btn.setGeometry(0, 0, 34, 30)
         fake_screen = QRect(100, 100, 320, 180)
-        edge_host.setGeometry(340, 250, 120, 28)
+        edge_host.setGeometry(395, 250, 34, 30)
         edge_host.show()
         self.app.processEvents()
         with patch("eeg_controls._screen_geometry_for", return_value=fake_screen):
@@ -1185,6 +1290,13 @@ class AppearanceTest(unittest.TestCase):
             self.assertIsNotNone(flipped)
             self.assertEqual(flipped.pointer_edge, "bottom")
             self.assertTrue(fake_screen.contains(flipped.geometry()))
+            edge_btn.setProperty("hoverBubbleEnabled", False)
+            self.app.processEvents()
+            self.assertIsNone(active_hover_bubble())
+            edge_btn.setProperty("hoverBubbleEnabled", True)
+            self.app.processEvents()
+            send_hover_enter(edge_btn)
+            self.assertIsNotNone(active_hover_bubble())
         edge_btn.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.assertIsNone(active_hover_bubble())
@@ -1208,13 +1320,13 @@ class AppearanceTest(unittest.TestCase):
             QApplication.sendEvent(btn, QEvent(QEvent.Type.Leave))
             self.app.processEvents()
 
-        # 1. Bottom-edge shadow clamping must flip above instead of overlapping the anchor button.
+        # 1. Bottom-edge shadow clamping must flip above instead of overlapping the anchor top-bar icon button.
         edge_host = QWidget(None, Qt.WindowType.FramelessWindowHint)
+        edge_host.setProperty("topBar", True)
         self.addCleanup(self.close_window, edge_host)
-        edge_btn = MacPushButton("Whole raw trace", edge_host)
-        edge_btn.setToolTip("Switch to whole raw trace view")
-        edge_btn.setGeometry(0, 0, 120, 22)
-        edge_host.setGeometry(650, 541, 120, 22)
+        edge_btn = ToolbarButton("eye", "Switch to whole raw trace view", parent=edge_host)
+        edge_btn.setGeometry(0, 0, 34, 30)
+        edge_host.setGeometry(650, 541, 34, 30)
         edge_host.show()
         self.app.processEvents()
         screen_rect = QRect(0, 0, 800, 600)
@@ -1231,12 +1343,11 @@ class AppearanceTest(unittest.TestCase):
             self.assertLess(tip_y, anchor_global.top())
         send_hover_leave(edge_btn)
 
-        # 2. Active hover bubble on CapsuleSwitch and ElectrodeButton switches Light/Dark live.
-        viewer.show_raw(True)
+        # 2. Active hover bubble on top-bar ToolbarButtons (workspaceToolbar & detailToolbar) switches Light/Dark live.
         viewer.toggle_detail(0)
         detail = viewer.details[0]
         self.app.processEvents()
-        for target_btn in (viewer.auto_gain, detail.auto):
+        for target_btn in (viewer.record_button, detail.analysis_button):
             viewer.set_appearance_mode("dark")
             self.app.processEvents()
             send_hover_enter(target_btn)
@@ -1254,28 +1365,14 @@ class AppearanceTest(unittest.TestCase):
             self.assertIsNotNone(bubble)
             self.assertFalse(bubble.light)
             send_hover_leave(target_btn)
-
         detail.close()
-        viewer.show_raw(False)
-        self.app.processEvents()
-        elec_btn = viewer.montage.buttons[0]
-        send_hover_enter(elec_btn)
-        bubble = active_hover_bubble()
-        self.assertIsNotNone(bubble)
-        self.assertFalse(bubble.light)
-        viewer.set_appearance_mode("light")
-        self.app.processEvents()
-        bubble = active_hover_bubble()
-        self.assertIsNotNone(bubble)
-        self.assertTrue(bubble.light)
-        send_hover_leave(elec_btn)
 
         # 3. Long unbroken tooltip string wraps within _MAX_TEXT_WIDTH.
         wrap_host = QWidget()
+        wrap_host.setProperty("topBar", True)
         self.addCleanup(self.close_window, wrap_host)
-        wrap_btn = MacPushButton("Long", wrap_host)
-        wrap_btn.setToolTip("X" * 120)
-        wrap_btn.setGeometry(20, 20, 80, 28)
+        wrap_btn = ToolbarButton("gearshape", "X" * 120, parent=wrap_host)
+        wrap_btn.setGeometry(20, 20, 34, 30)
         wrap_host.resize(200, 100)
         wrap_host.show()
         self.app.processEvents()
@@ -1289,12 +1386,12 @@ class AppearanceTest(unittest.TestCase):
 
         # 4. Programmatically scrolling a QScrollArea anchor out of viewport hides the bubble.
         scroll = QScrollArea()
+        scroll.setProperty("topBar", True)
         self.addCleanup(self.close_window, scroll)
         scroll.setWidgetResizable(True)
         content = QWidget()
         vlay = QVBoxLayout(content)
-        scroll_btn = MacPushButton("Top item")
-        scroll_btn.setToolTip("Visible until scrolled away")
+        scroll_btn = ToolbarButton("gearshape", "Visible until scrolled away")
         vlay.addWidget(scroll_btn)
         spacer = QWidget()
         spacer.setFixedHeight(400)

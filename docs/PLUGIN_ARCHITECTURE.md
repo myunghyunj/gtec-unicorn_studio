@@ -73,7 +73,7 @@ def create_plugin(**_kwargs) -> BaseViewerPlugin:
     return PosteriorMeterPlugin()
 ```
 
-When mounted, `BaseViewerPlugin.mount(viewer, buffer)` invokes `viewer.register_plugin(self)`, through which `PluginHost` adds the page to `viewer.pages`, inserts the `"Meter"` `#viewSegment` button, builds the `Plugins -> Posterior Alpha Meter ▸` submenu, and assigns the next free shortcut (`Ctrl+5`). `BaseViewerPlugin` forwards Light/Dark updates (`widget.set_light(bool)`) and detaches all subscriptions and owned `QTimer`s on `unmount()`.
+When mounted, `BaseViewerPlugin.mount(viewer, buffer)` invokes `viewer.register_plugin(self)`, through which `PluginHost` adds the page to `viewer.pages`, inserts the `"Meter"` `#viewSegment` button, builds the `Plugins -> Posterior Alpha Meter ▸` submenu, and assigns the next free shortcut (`Ctrl+4`). `BaseViewerPlugin` forwards Light/Dark updates (`widget.set_light(bool)`) and detaches all subscriptions and owned `QTimer`s on `unmount()`.
 
 ---
 
@@ -108,7 +108,7 @@ plugins/my_paradigm/
 * **`menu_title`** *(string, default `"Open <name>"`)*: Top-level launcher label in the **Plugins** menu.
 * **`segment_label`** *(string, default `short_name[:14]` or first word of `name[:14]`)*: Compact checkable button label in the top `#viewSegment` bar (`Map | Traces | Posterior | <segment_label>`).
 * **`shortcut`** *(string, optional)*: Desired shortcut (e.g. `"Ctrl+5"`). If empty or already claimed by the window/earlier plugin, `discover_plugin_catalog` auto-assigns the next conflict-free key from `Ctrl+3 .. Ctrl+9`.
-* **`order`** *(int, default `100`)*: Menu and shortcut sort priority (`(order, name.lower(), id)`). Built-in `doodle_jump` uses `10`, `alpha_calm_trainer` uses `20`, and `alpha_ring_runner` uses `50` (receiving `Ctrl+5` automatically from `AUTO_SHORTCUT_POOL` when no lower-order custom plugin claims it).
+* **`order`** *(int, default `100`)*: Menu and shortcut sort priority (`(order, name.lower(), id)`). Built-in `doodle_jump` uses `10` (`shortcut="Ctrl+3"`), leaving `Ctrl+4 .. Ctrl+9` in `AUTO_SHORTCUT_POOL` available for custom plugins.
 * **`entrypoint`** *(string, default `"plugin:create_plugin"` if `plugin.py` exists else `"__init__:create_plugin"`)*: `"<submodule>:<callable_or_class>"` for folder packages, or `"<callable_or_class>"` for `.py` files (`create_plugin`, `PLUGIN_ENTRY`, or any `*Plugin` class).
 
 ---
@@ -133,15 +133,13 @@ Search roots are deduplicated in order: `1) <workspace>/plugins/`, `2) --plugin-
 
 ### 4.3 `view_eeg.py` CLI Flags
 ```sh
-# Open a built-in plugin immediately at startup (simulation or live hardware)
+# Open the built-in Doodle Jump plugin immediately at startup (simulation or live hardware)
 .venv/bin/python view_eeg.py --simulate --open-plugin doodle_jump
-.venv/bin/python view_eeg.py --simulate --open-plugin alpha_calm_trainer
-.venv/bin/python view_eeg.py --simulate --open-plugin alpha_ring_runner
 
-# Scan an external plugin directory, mount one plugin in the background, and open another
+# Scan an external plugin directory, mount Doodle Jump in the background, and open a custom plugin
 .venv/bin/python view_eeg.py --simulate \
     --plugin-dir /path/to/my_plugins \
-    --plugin alpha_calm_trainer \
+    --plugin doodle_jump \
     --open-plugin my_custom_plugin
 ```
 `view_eeg.py` validates `--plugin-dir`, `--plugin`, and `--open-plugin` specs **before** opening `gp.HybridBlack` Bluetooth hardware, and `_build_simulation_restart_argv` preserves `--notch`, `--raw`, `--window`, `--epoch`, `--amplitude`, `--frame-size`, `--all-sensors`, `--plugin-dir`, mounted `--plugin` specs, and the active/popped-out `--open-plugin` target across simulation fallback while stripping `--serial` and `--record`.
@@ -177,17 +175,13 @@ Search roots are deduplicated in order: `1) <workspace>/plugins/`, `2) --plugin-
 
 | Plugin ID | Source Location | Shortcut | Description |
 | :--- | :--- | :--- | :--- |
-| `doodle_jump` | `plugins/doodle_jump/` (`plugin.json`, `__init__.py`, `engine.py`, `session_tape.py`, `hud_widgets.py`, `canvas.py`, `archive_timeline.py`, `workspace.py`, `plugin.py`) + slim facades `src/nf_doodle_engine.py` & `src/nf_doodle_plugin.py` | `Ctrl+3` | 60 fps posterior 8–12 Hz alpha Doodle Jump game, click-to-fold side columns, dry-cap AC guard, 20 s dual-bucket calibration, pop-out window, synchronized `.gteg` `alpha_10hz` + `game_state` enrichment, and offscreen Qt MP4 replay (`src/nf_doodle_replay.py`). |
-| `alpha_calm_trainer` | `plugins/alpha_bar_trainer.py` | `Ctrl+4` | Reference single-file SDK plugin: concentric alpha calm ring, 0.1 Hz (4 s inhale / 6 s exhale) breath pacer, `PO7`/`Oz`/`PO8` bars, 10 s quick baseline, stream-stall-safe calm streak timer, replay-exit state reset, and `manifest["alpha_calm_trainer"]` `.gteg` enrichment. |
-| `alpha_ring_runner` | `plugins/alpha_ring_runner/` (`plugin.json`, `__init__.py`, `engine.py`, `spectrogram_buffer.py`, `experiment_store.py`, `canvas_widgets.py`, `workspace.py`, `plugin.py`) | `Ctrl+5` (auto at `order=50`) | Active concentric 8–12 Hz alpha target-ring modulation runner (`[R_IN, R_OUT]` sweet spot + overshoot cutoff), 20 s EO+EC dual-anchor calibration, paired 1-minute `Without Aid` vs. `With Aid` multi-participant comparison, `2–25 Hz` STFT `8–12 Hz` pulse-train spectrogram, click-to-fold side columns, CSV/JSON export, and `manifest["alpha_ring_runner"]` `.gteg` enrichment. |
+| `doodle_jump` | `plugins/doodle_jump/` (`plugin.json`, `__init__.py`, `protocol.py`, `spectrogram_buffer.py`, `engine.py`, `session_tape.py`, `hud_widgets.py`, `canvas.py`, `archive_timeline.py`, `workspace.py`, `plugin.py`) + slim facades `src/nf_doodle_engine.py` & `src/nf_doodle_plugin.py` | `Ctrl+3` | 60 fps posterior 8–12 Hz alpha Doodle Jump game with right-bottom concentric target ring (`[R_IN=0.42, R_OUT=0.78]` annulus + overshoot decay), unlimited chronological `Without Aid` (ring masked) & `With Aid` (ring visible) run recording + CSV/JSON export, docked `2–25 Hz` STFT `8–12 Hz` pulse-train spectrogram, click-to-fold side columns, dry-cap AC guard, 20 s dual-bucket calibration, pop-out window, `● Record` / `Replay .gteg` / `Video` (`.mp4`) controls, synchronized `.gteg` `alpha_10hz` + `game_state` + `manifest["game"]["protocol_runs"]` enrichment, and offscreen Qt MP4 replay (`src/nf_doodle_replay.py`). |
 
-### Built-In & Multi-Plugin Workspace Previews
+### Built-In & Custom SDK Workspace Previews
 
-![Doodle Jump Neurofeedback mounted alongside Alpha Calm Trainer in the top view switcher](previews/plugin-doodle-jump-dark.png)
-
-| Alpha Calm Trainer (Dark Appearance) | Alpha Calm Trainer (Light Appearance) |
+| Doodle Jump Neurofeedback (`⌘3` / `Ctrl+3`) | Custom 8-Node Calibrator & Motor Sensor (`eeg_plugin_sdk`) |
 | --- | --- |
-| ![Alpha Calm Trainer dark mode](previews/plugin-alpha-calm-dark.png) | ![Alpha Calm Trainer light mode](previews/plugin-alpha-calm-light.png) |
+| ![Doodle Jump Neurofeedback with right-bottom concentric ring and 8-12 Hz spectrogram](previews/plugin-doodle-jump-dark.png) | ![Custom 8-node calibrator and motor cortex sensor plugin](previews/plugin-motor-node-calibrator-dark.png) |
 
 ### Offline Test Suite (Zero Bluetooth Required)
 ```sh

@@ -830,6 +830,34 @@ class GtegImportController(QObject):
             )
         return True
 
+    def seek_to_sample(self, sample_pos: int, *, emit_signal: bool = True) -> int:
+        """Scrub the active `.gteg` replay stream to `sample_pos` and refresh `DisplaySink`."""
+        if not self.is_active or self._session is None or self._source is None:
+            return 0
+        n = self._session.sample_count
+        pos = max(0, min(n, int(sample_pos)))
+        reset_fn = getattr(self.viewer.buffer, "reset_replay_continuity", None)
+        if callable(reset_fn):
+            reset_fn()
+        self._reset_loop_counter_state()
+        if pos > 0:
+            win_n = max(10, round(max(self.viewer.seconds, self.viewer.epoch_seconds) * self.viewer.fs))
+            w_start = max(0, pos - win_n)
+            eeg_blk, raw_tel = self._slice_canonical(w_start, pos)
+            aux_blk = self._prepare_replay_aux(raw_tel, start_idx=w_start)
+            self.viewer.buffer.step_replay(eeg_blk, aux_blk)
+        self._position_sample = pos
+        self._source.seek_sample(pos)
+        self._pending_wrap = pos >= n
+        self._transport_anchor_s = monotonic()
+        self._delivered_since_anchor = 0
+        if emit_signal:
+            self.replayPositionChanged.emit(
+                self._position_sample,
+                self._replay_time_s(self._position_sample),
+            )
+        return pos
+
     def _deliver_samples(self, count: int) -> int:
         if self._session is None or self._source is None or count <= 0:
             return 0

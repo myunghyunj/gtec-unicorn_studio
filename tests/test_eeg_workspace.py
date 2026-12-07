@@ -1322,10 +1322,24 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(detail._last_sample, n1 + 499)
 
     def test_map_view_stays_compact_at_or_below_800px_with_mounted_plugins_and_replay(self):
+        from pathlib import Path
+        import tempfile
+
         viewer = self.viewer
         self.assertIsInstance(viewer.pages, eeg_workspace_widgets._ActivePageStack)
-        for plugin_id in ("doodle_jump", "alpha_calm_trainer"):
-            viewer.open_plugin(plugin_id, activate=True)
+        with tempfile.TemporaryDirectory() as td:
+            extra_plug = Path(td) / "extra_compact_plug.py"
+            extra_plug.write_text(
+                "from PySide6.QtWidgets import QLabel\n"
+                "from eeg_plugin_sdk import BaseViewerPlugin\n"
+                "PLUGIN_MANIFEST = {'id': 'extra_compact', 'name': 'Extra Compact', 'segment_label': 'Extra'}\n"
+                "class _P(BaseViewerPlugin):\n"
+                "    def create_widget(self, ctx): return QLabel('Extra')\n"
+                "def create_plugin(): return _P()\n",
+                encoding="utf-8",
+            )
+            viewer.open_plugin("doodle_jump", activate=True)
+            viewer.plugin_host.load_plugin_file(extra_plug, activate=True)
             self.app.processEvents()
         self.assertTrue(viewer.view_segment.property("compactSegments"))
 

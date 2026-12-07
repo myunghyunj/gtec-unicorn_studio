@@ -2,8 +2,8 @@
 """Reusable Neurofeedback DSP, Dry-Cap Artifact/Tilt Guard, and Baseline Calibrator.
 
 Pure Python + NumPy + SciPy building blocks with ZERO Qt / PySide6 / game-specific
-dependencies, shared across `plugins/doodle_jump/`, `plugins/alpha_bar_trainer.py`,
-`nf_doodle_replay.py`, and external SDK plugins (`eeg_plugin_sdk.py`).
+dependencies, shared across `plugins/doodle_jump/`, `nf_doodle_replay.py`,
+and external SDK plugins (`eeg_plugin_sdk.py`).
 """
 
 from __future__ import annotations

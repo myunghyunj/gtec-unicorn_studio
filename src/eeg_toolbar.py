@@ -188,6 +188,7 @@ class ToolbarButton(_KeyboardFocusMixin, QToolButton):
         )
         self.setIconSize(QSize(icon_px, icon_px))
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.setProperty("hoverBubbleEnabled", True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)

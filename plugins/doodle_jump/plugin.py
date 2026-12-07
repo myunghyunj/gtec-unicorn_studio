@@ -60,10 +60,10 @@ PLUGIN_MANIFEST: dict[str, Any] = {
     "segment_label": "Doodle",
     "shortcut": "Ctrl+3",
     "order": 10,
-    "version": "1.2.0",
+    "version": "1.2.1",
     "description": (
-        "Posterior 8–12 Hz alpha neurofeedback game with 20 s personal calibration "
-        "and synchronized .gteg archiving."
+        "Posterior 8–12 Hz alpha neurofeedback game with right-bottom concentric target ring, "
+        "chronological Without-Aid / With-Aid runs, pulse-train spectrogram, and .gteg/.mp4 replay."
     ),
     "entrypoint": "create_plugin",
 }
@@ -166,7 +166,16 @@ class DoodleJumpPlugin:
         fold_act.triggered.connect(lambda checked=False: self.set_side_panels_folded(bool(checked)))
         self._fold_panels_action = fold_act
 
-        self._custom_menu_actions = [pop_act, replay_act, fold_act]
+        video_act = QAction("Render Gameplay Video (.mp4)…", parent)
+        video_act.triggered.connect(lambda _checked=False: self._open_video_export_from_menu())
+
+        csv_act = QAction("Export Chronological Runs (.csv)…", parent)
+        csv_act.triggered.connect(lambda _checked=False: self._export_runs_csv_from_menu())
+
+        json_act = QAction("Export Chronological Runs (.json)…", parent)
+        json_act.triggered.connect(lambda _checked=False: self._export_runs_json_from_menu())
+
+        self._custom_menu_actions = [pop_act, replay_act, fold_act, video_act, csv_act, json_act]
         return list(self._custom_menu_actions)
 
     def _on_workspace_fold_changed(self, folded: bool) -> None:
@@ -244,6 +253,7 @@ class DoodleJumpPlugin:
                 self._pending_unmount_worker_ref = None
         self.workspace = DoodleJumpWorkspace(
             on_start_record=self._trigger_viewer_record,
+            on_toggle_record=self._toggle_viewer_record,
             is_recording_active=lambda: bool(
                 getattr(getattr(self.buffer, "recorder", None), "recording", False)
             ),
@@ -515,7 +525,8 @@ class DoodleJumpPlugin:
         elif self._menu_action.shortcut().isEmpty() and not open_act.shortcut().isEmpty():
             self._menu_action = open_act
 
-        pop_act, replay_act, fold_act = self.plugin_menu_actions(window)
+        custom_acts = self.plugin_menu_actions(window)
+        pop_act, replay_act, fold_act = custom_acts[:3]
         if _find_action("pop out", "dock doodle") is None:
             if pop_act.shortcut().isEmpty() and not self._menu_has_shortcut(window, "Ctrl+Shift+3"):
                 pop_act.setShortcut("Ctrl+Shift+3")
@@ -524,6 +535,9 @@ class DoodleJumpPlugin:
             _insert_action(replay_act)
         if _find_action("fold side panels") is None:
             _insert_action(fold_act)
+        for extra_act in custom_acts[3:]:
+            if _find_action(extra_act.text().lower()) is None:
+                _insert_action(extra_act)
 
         if load_plugin_existing is None:
             if menu.actions() and not menu.actions()[-1].isSeparator():
@@ -538,6 +552,21 @@ class DoodleJumpPlugin:
         self.activate_page()
         if self.workspace is not None:
             self.workspace._open_replay_dialog()
+
+    def _open_video_export_from_menu(self) -> None:
+        self.activate_page()
+        if self.workspace is not None:
+            self.workspace._open_export_video_dialog()
+
+    def _export_runs_csv_from_menu(self) -> None:
+        self.activate_page()
+        if self.workspace is not None:
+            self.workspace._export_runs_csv_dialog()
+
+    def _export_runs_json_from_menu(self) -> None:
+        self.activate_page()
+        if self.workspace is not None:
+            self.workspace._export_runs_json_dialog()
 
     def _open_external_plugin_dialog(self) -> None:
         parent_win = getattr(self.viewer, "window_handle", None) or self.workspace
@@ -759,6 +788,7 @@ class DoodleJumpPlugin:
                 if self.workspace.tape.recording:
                     self.workspace.tape.end_recording()
             self.workspace.replay_button.setEnabled(not self.workspace._is_host_recording_busy())
+            self.workspace._sync_record_button_ui()
             self.workspace.log_debug_event(
                 "RECORD_SETTLED", f"ok={bool(ok)} path={self._last_enriched_gteg}"
             )
@@ -819,6 +849,15 @@ class DoodleJumpPlugin:
         recorder = getattr(rec_ctrl, "recorder", None) or getattr(self.buffer, "recorder", None)
         if recorder is not None and getattr(recorder, "recording", False):
             return
+        set_in = getattr(rec_ctrl, "set_input_available", None)
+        if callable(set_in) and not getattr(rec_ctrl, "has_input", True):
+            if bool(getattr(self.viewer, "simulated", False)) or (
+                self.workspace is not None and self.workspace._valid_rx_frame_count > 0
+            ):
+                try:
+                    set_in(True)
+                except Exception:  # noqa: BLE001
+                    pass
         activate_fn = getattr(rec_ctrl, "activate", None)
         if callable(activate_fn):
             try:
@@ -826,6 +865,35 @@ class DoodleJumpPlugin:
             except Exception as exc:  # noqa: BLE001
                 if self.workspace is not None:
                     self.workspace.log_debug_event("RECORD_ERROR", str(exc))
+
+    def _toggle_viewer_record(self) -> None:
+        """Start or stop host `.gteg` recording when Doodle's Record button is clicked."""
+        if self.viewer is None:
+            return
+        rec_ctrl = getattr(self.viewer, "recording", None)
+        recorder = (
+            getattr(rec_ctrl, "recorder", None)
+            if rec_ctrl is not None
+            else getattr(self.buffer, "recorder", None)
+        ) or getattr(self.buffer, "recorder", None)
+        if recorder is not None and (getattr(recorder, "recording", False) or getattr(recorder, "pending", False)):
+            if rec_ctrl is not None and callable(getattr(rec_ctrl, "finish", None)):
+                try:
+                    rec_ctrl.finish()
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    if self.workspace is not None:
+                        self.workspace.log_debug_event("RECORD_ERROR", str(exc))
+                    return
+            stop_fn = getattr(recorder, "stop", None)
+            if callable(stop_fn):
+                try:
+                    stop_fn()
+                except Exception as exc:  # noqa: BLE001
+                    if self.workspace is not None:
+                        self.workspace.log_debug_event("RECORD_ERROR", str(exc))
+            return
+        self._trigger_viewer_record()
 
     def start_recording_to(self, path: Path | str, *, overwrite: bool = False) -> bool:
         """Programmatically start the mounted viewer's `RawRecorder` to ``path``."""
@@ -1310,8 +1378,14 @@ class DoodleJumpPlugin:
 
         if self.workspace is not None:
             self.workspace._tick_timer.stop()
-            for surface in (self.workspace.alpha_hud, self.workspace.controls_card, self.workspace.replay_bar):
-                surf_timer = getattr(surface, "_timer", None)
+            self.workspace.shutdown_background_tasks()
+            for surface in (
+                self.workspace.alpha_hud,
+                self.workspace.controls_card,
+                getattr(self.workspace, "runs_card", None),
+                self.workspace.replay_bar,
+            ):
+                surf_timer = getattr(surface, "_timer", None) if surface is not None else None
                 if surf_timer is not None and callable(getattr(surf_timer, "stop", None)):
                     surf_timer.stop()
             self.workspace.close_debug_log()

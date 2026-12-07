@@ -37,6 +37,8 @@ from PySide6.QtGui import (
     QAction,
     QColor,
     QFont,
+    QFontMetrics,
+    QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -48,6 +50,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QListWidget,
     QMainWindow,
     QPushButton,
     QSizePolicy,
@@ -56,10 +59,38 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import numpy as np
+
+from eeg_colormaps import DEFAULT_SPECTROGRAM_MAP, spectrogram_colormap
 from eeg_glass import GlassSurface, prepare_glass_window
 from eeg_materials import material_metrics, material_tokens
 from eeg_nf_dsp import DEFAULT_BASELINE_UV2, POSTERIOR_LABELS
 from eeg_typography import apply_viewer_font, mono_font, ui_font
+
+if __package__:
+    from .spectrogram_buffer import (
+        ALPHA_FMAX_HZ,
+        ALPHA_FMIN_HZ,
+        SPEC_FMAX_HZ,
+        SPEC_FMIN_HZ,
+        SpectrogramSnapshot,
+    )
+else:
+    _PKG_DIR = Path(__file__).resolve().parent
+    if str(_PKG_DIR) not in sys.path:
+        sys.path.insert(0, str(_PKG_DIR))
+    from spectrogram_buffer import (  # type: ignore[no-redef]
+        ALPHA_FMAX_HZ,
+        ALPHA_FMIN_HZ,
+        SPEC_FMAX_HZ,
+        SPEC_FMIN_HZ,
+        SpectrogramSnapshot,
+    )
+
+_JET_LUT_256: np.ndarray = np.asarray(
+    spectrogram_colormap(DEFAULT_SPECTROGRAM_MAP).getLookupTable(0.0, 1.0, 256)[:, :3],
+    dtype=np.uint8,
+)
 
 PLUGIN_ID: str = "doodle_jump"
 PLUGIN_NAME: str = "Doodle Jump Neurofeedback"
@@ -164,6 +195,32 @@ def _plugin_stylesheet(t: dict[str, str]) -> str:
 QWidget#doodleWorkspace {{
     background: {canvas};
 }}
+QWidget#doodleWorkspace QScrollArea#doodleSidePanel,
+QWidget#doodleWorkspace QWidget#doodleSideInner {{
+    background: transparent;
+    border: none;
+}}
+QWidget#doodleWorkspace QScrollBar:vertical {{
+    background: transparent;
+    width: 7px;
+    margin: 2px 0 2px 0;
+}}
+QWidget#doodleWorkspace QScrollBar::handle:vertical {{
+    background: {hairline};
+    min-height: 24px;
+    border-radius: 3px;
+}}
+QWidget#doodleWorkspace QScrollBar::handle:vertical:hover {{
+    background: {secondary};
+}}
+QWidget#doodleWorkspace QScrollBar::add-line:vertical,
+QWidget#doodleWorkspace QScrollBar::sub-line:vertical,
+QWidget#doodleWorkspace QScrollBar::add-page:vertical,
+QWidget#doodleWorkspace QScrollBar::sub-page:vertical {{
+    background: transparent;
+    height: 0px;
+    border: none;
+}}
 QWidget#doodleWorkspace QLabel {{
     background: transparent;
     border: none;
@@ -242,6 +299,39 @@ QWidget#doodleWorkspace QPushButton[accent="record"] {{
     border: 1px solid {record};
     color: #ffffff;
     font-weight: 600;
+}}
+QWidget#doodleWorkspace QPushButton[accent="without_aid"] {{
+    background: #1d4ed8;
+    border: 1px solid #2563eb;
+    color: #ffffff;
+    font-weight: 600;
+}}
+QWidget#doodleWorkspace QPushButton[accent="without_aid"]:hover {{
+    background: #2563eb;
+}}
+QWidget#doodleWorkspace QPushButton[accent="with_aid"] {{
+    background: #0f766e;
+    border: 1px solid #14b8a6;
+    color: #ffffff;
+    font-weight: 600;
+}}
+QWidget#doodleWorkspace QPushButton[accent="with_aid"]:hover {{
+    background: #0d9488;
+}}
+QWidget#doodleWorkspace QListWidget#nfChronoRunList {{
+    background: {panel};
+    border: 1px solid {hairline};
+    border-radius: {ctrl_r}px;
+    color: {label};
+    padding: 3px;
+}}
+QWidget#doodleWorkspace QListWidget#nfChronoRunList::item {{
+    padding: 3px 5px;
+    border-radius: 5px;
+}}
+QWidget#doodleWorkspace QListWidget#nfChronoRunList::item:selected {{
+    background: {accent};
+    color: #ffffff;
 }}
 QWidget#doodleWorkspace QPushButton:focus,
 QWidget#doodleWorkspace QComboBox:focus,
@@ -411,7 +501,6 @@ class PosteriorAlphaHud(_DockedGlassSurface):
         header = QHBoxLayout()
         header.setSpacing(6)
         title = QLabel("Posterior Alpha · 10 Hz")
-        title.setProperty("role", "section")
         title.setFont(ui_font(12, QFont.Weight.DemiBold))
         header.addWidget(title)
         header.addStretch()
@@ -646,103 +735,404 @@ def populate_replay_bar(ws: Any) -> _DockedGlassSurface:
     return bar
 
 
+class PulseSpectrogramWidget(QWidget):
+    """Real-time & replay `2–25 Hz` STFT spectrogram highlighting `8–12 Hz` alpha pulse trains."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setMinimumSize(320, 134)
+        self.setMaximumHeight(168)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._light: bool = False
+        self._snapshot: Optional[SpectrogramSnapshot] = None
+
+    @property
+    def snapshot(self) -> Optional[SpectrogramSnapshot]:
+        return self._snapshot
+
+    def set_light(self, light: bool) -> None:
+        self._light = bool(light)
+        self.update()
+
+    def set_spectrogram(self, snapshot: Optional[SpectrogramSnapshot]) -> None:
+        self._snapshot = snapshot
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:
+        tokens = material_tokens(self._light)
+        p = QPainter(self)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            w, h = float(self.width()), float(self.height())
+            card_bg = QColor(tokens.get("panel", "#FFFFFF" if self._light else "#1B222D"))
+            border_col = QColor(tokens.get("hairline", "#CBD5E1" if self._light else "#334155"))
+            ink = QColor(tokens.get("label", "#0F172A" if self._light else "#F8FAFC"))
+            sec = QColor(tokens.get("secondary", "#475569" if self._light else "#94A3B8"))
+
+            p.setPen(QPen(border_col, 1.0))
+            p.setBrush(card_bg)
+            p.drawRoundedRect(QRectF(1.0, 1.0, max(10.0, w - 2.0), max(10.0, h - 2.0)), 12.0, 12.0)
+
+            snap = self._snapshot
+            title_suffix = f"  ({snap.label})" if (snap is not None and snap.label) else ""
+            p.setFont(ui_font(11, QFont.Weight.DemiBold))
+            p.setPen(ink)
+            p.drawText(
+                QRectF(10.0, 4.0, w - 20.0, 18.0),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                f"Alpha Pulse-Train Spectrogram · 8–12 Hz{title_suffix}",
+            )
+
+            left_pad = 40.0
+            right_pad = 12.0
+            top_ribbon_y = 24.0
+            ribbon_h = 11.0
+            plot_top = top_ribbon_y + ribbon_h + 3.0
+            bot_pad = 18.0
+            plot_w = max(40.0, w - left_pad - right_pad)
+            plot_h = max(32.0, h - plot_top - bot_pad)
+            plot_rect = QRectF(left_pad, plot_top, plot_w, plot_h)
+
+            # Boost Pulse Ribbon directly aligned over the spectrogram time axis
+            ribbon_rect = QRectF(left_pad, top_ribbon_y, plot_w, ribbon_h)
+            p.fillRect(ribbon_rect, QColor("#E2E8F0") if self._light else QColor("#0F172A"))
+            p.setFont(mono_font(8, QFont.Weight.Bold))
+            p.setPen(sec)
+            p.drawText(
+                QRectF(2.0, top_ribbon_y, left_pad - 5.0, ribbon_h),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                "BOOST",
+            )
+
+            span_s = snap.span_s if snap is not None and snap.span_s > 0 else 60.0
+            t_min = 0.0 if (snap is not None and snap.is_trial_frozen) else -span_s
+            t_max = span_s if (snap is not None and snap.is_trial_frozen) else 0.0
+            t_span = max(1e-3, t_max - t_min)
+
+            if snap is not None and snap.boost_intervals:
+                for b0, b1 in snap.boost_intervals:
+                    u0 = max(0.0, min(1.0, (float(b0) - t_min) / t_span))
+                    u1 = max(0.0, min(1.0, (float(b1) - t_min) / t_span))
+                    if u1 > u0:
+                        bx = left_pad + u0 * plot_w
+                        bw = max(2.5, (u1 - u0) * plot_w)
+                        p.fillRect(QRectF(bx, top_ribbon_y + 1.0, bw, ribbon_h - 2.0), QColor("#14B8A6"))
+
+            # Render STFT dB heatmap image
+            p.fillRect(plot_rect, QColor("#0B1120"))
+            if snap is not None and snap.psd_db.ndim == 2 and snap.psd_db.shape[0] > 0 and snap.psd_db.shape[1] > 0:
+                db_mat = snap.psd_db  # (T, F)
+                if len(snap.freqs_hz) == db_mat.shape[1]:
+                    rhythm_mask = (snap.freqs_hz >= 6.0) & (snap.freqs_hz <= 22.0)
+                    rhythm_slice = db_mat[:, rhythm_mask]
+                    finite_vals = rhythm_slice[np.isfinite(rhythm_slice)]
+                    if len(finite_vals) == 0:
+                        finite_vals = db_mat[np.isfinite(db_mat)]
+                else:
+                    finite_vals = db_mat[np.isfinite(db_mat)]
+                if len(finite_vals) > 0:
+                    lo_db = float(np.percentile(finite_vals, 12.0))
+                    hi_db = float(np.percentile(finite_vals, 98.5))
+                    if hi_db - lo_db < 10.0:
+                        hi_db = lo_db + 12.0
+                else:
+                    lo_db, hi_db = -15.0, 20.0
+
+                n_cols = min(int(max(60, round(plot_w))), 600)
+                n_freqs = db_mat.shape[1]
+                rgb_img = np.zeros((n_freqs, n_cols, 3), dtype=np.uint8)
+                rgb_img[:, :] = (11, 17, 32)
+
+                valid_t = np.isfinite(db_mat).all(axis=1) & np.isfinite(snap.times_s)
+                safe_times = np.nan_to_num(snap.times_s, nan=t_min, posinf=t_max, neginf=t_min)
+                col_x = np.clip(
+                    np.round(((safe_times - t_min) / t_span) * (n_cols - 1)).astype(int),
+                    0,
+                    n_cols - 1,
+                )
+                norm = np.nan_to_num(
+                    (db_mat - lo_db) / max(1e-6, hi_db - lo_db),
+                    nan=0.0,
+                    posinf=1.0,
+                    neginf=0.0,
+                )
+                norm = np.clip(norm, 0.0, 1.0)
+                lut_idx = np.round(norm * 255.0).astype(int)
+
+                half_w = max(1, int(math.ceil(0.5 * n_cols / max(10.0, t_span * 10.0))))
+                for ti in range(len(col_x)):
+                    if not valid_t[ti]:
+                        continue
+                    cx_i = int(col_x[ti])
+                    c0 = max(0, cx_i - half_w)
+                    c1 = min(n_cols, cx_i + half_w + 1)
+                    rgb_col = _JET_LUT_256[lut_idx[ti, ::-1]]
+                    rgb_img[:, c0:c1, :] = rgb_col[:, None, :]
+
+                rgb_contig = np.ascontiguousarray(rgb_img)
+                qimg = QImage(
+                    rgb_contig.data,
+                    n_cols,
+                    n_freqs,
+                    3 * n_cols,
+                    QImage.Format.Format_RGB888,
+                )
+                p.save()
+                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                p.drawImage(plot_rect, qimg)
+                p.restore()
+            else:
+                p.setPen(QColor("#94A3B8"))
+                p.setFont(ui_font(10))
+                p.drawText(plot_rect, Qt.AlignmentFlag.AlignCenter, "Collecting 1.0 s posterior EEG window for STFT…")
+
+            f_span = SPEC_FMAX_HZ - SPEC_FMIN_HZ
+            for f_guide in (ALPHA_FMIN_HZ, ALPHA_FMAX_HZ):
+                uf = (SPEC_FMAX_HZ - f_guide) / f_span
+                gy = plot_top + uf * plot_h
+                p.setPen(QPen(QColor(255, 255, 255, 205), 1.1, Qt.PenStyle.DashLine))
+                p.drawLine(QPointF(left_pad, gy), QPointF(left_pad + plot_w, gy))
+
+            p.setPen(QPen(border_col, 1.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(plot_rect)
+
+            p.setFont(mono_font(8))
+            p.setPen(sec)
+            for f_lbl in (25.0, 12.0, 8.0, 2.0):
+                uf = (SPEC_FMAX_HZ - f_lbl) / f_span
+                gy = plot_top + uf * plot_h
+                p.drawText(
+                    QRectF(1.0, gy - 6.0, left_pad - 4.0, 12.0),
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                    f"{int(f_lbl)}Hz",
+                )
+
+            t_mid = 0.5 * (t_min + t_max)
+            for frac, tv, align in (
+                (0.0, t_min, Qt.AlignmentFlag.AlignLeft),
+                (0.5, t_mid, Qt.AlignmentFlag.AlignCenter),
+                (1.0, t_max, Qt.AlignmentFlag.AlignRight),
+            ):
+                tx = left_pad + frac * plot_w
+                p.drawText(
+                    QRectF(tx - 28.0 if frac > 0 else tx, plot_rect.bottom() + 2.0, 56.0, 13.0),
+                    align | Qt.AlignmentFlag.AlignVCenter,
+                    f"{tv:+.0f}s" if t_min < 0 else f"{tv:.0f}s",
+                )
+        finally:
+            p.end()
+
+
 def populate_controls_card(ws: Any) -> _DockedGlassSurface:
-    """Build the right-hand Session Controls glass card and bind attributes onto ``ws``."""
+    """Build the right-hand Session & Concentric Aid Trials glass card and bind attributes onto ``ws``."""
     card = _DockedGlassSurface(radius=14)
     card.setFixedWidth(284)
     ctrl = QVBoxLayout(card)
-    ctrl.setContentsMargins(12, 10, 12, 10)
-    ctrl.setSpacing(7)
+    ctrl.setContentsMargins(11, 9, 11, 9)
+    ctrl.setSpacing(5)
 
-    ctrl_title = QLabel("Session Controls")
+    ctrl_title = QLabel("Concentric Aid Trials & Session")
     ctrl_title.setProperty("role", "section")
     ctrl_title.setFont(ui_font(12, QFont.Weight.DemiBold))
     ctrl.addWidget(ctrl_title)
 
+    part_row = QHBoxLayout()
+    part_row.setSpacing(5)
+    part_lbl = QLabel("Subject")
+    part_lbl.setProperty("role", "secondary")
+    part_lbl.setFont(ui_font(11))
+    part_row.addWidget(part_lbl)
+    ws.participant_combo = QComboBox()
+    ws.participant_combo.setEditable(True)
+    ws.participant_combo.setFont(ui_font(11))
+    ws.participant_combo.addItems(["P1"])
+    ws.participant_combo.currentTextChanged.connect(ws._on_participant_changed)
+    part_row.addWidget(ws.participant_combo, 1)
+    ws.next_participant_button = QPushButton("+ Next")
+    ws.next_participant_button.setFont(ui_font(11))
+    ws.next_participant_button.setToolTip("Add and select next participant (P2, P3, …)")
+    ws.next_participant_button.clicked.connect(ws.add_next_participant)
+    part_row.addWidget(ws.next_participant_button)
+    ctrl.addLayout(part_row)
+
     ws.calibrate_button = QPushButton("Calibrate (20 s)")
-    ws.calibrate_button.setFont(ui_font(12))
+    ws.calibrate_button.setFont(ui_font(11))
     ws.calibrate_button.clicked.connect(ws.toggle_calibration)
     ctrl.addWidget(ws.calibrate_button)
 
+    aid_row = QHBoxLayout()
+    aid_row.setSpacing(5)
+    ws.without_aid_button = QPushButton("Without Aid")
+    ws.without_aid_button.setProperty("accent", "without_aid")
+    ws.without_aid_button.setFont(ui_font(11, QFont.Weight.DemiBold))
+    ws.without_aid_button.setToolTip("Start 60 s run with right-bottom concentric ring masked (unlimited attempts)")
+    ws.without_aid_button.clicked.connect(ws.start_without_aid_trial)
+    aid_row.addWidget(ws.without_aid_button, 1)
+
+    ws.with_aid_button = QPushButton("With Aid")
+    ws.with_aid_button.setProperty("accent", "with_aid")
+    ws.with_aid_button.setFont(ui_font(11, QFont.Weight.DemiBold))
+    ws.with_aid_button.setToolTip("Start 60 s run with right-bottom concentric target ring visible (unlimited attempts)")
+    ws.with_aid_button.clicked.connect(ws.start_with_aid_trial)
+    aid_row.addWidget(ws.with_aid_button, 1)
+
+    ws.stop_trial_button = QPushButton("Stop")
+    ws.stop_trial_button.setFont(ui_font(11))
+    ws.stop_trial_button.setToolTip("Cancel the active Without-Aid / With-Aid trial")
+    ws.stop_trial_button.clicked.connect(ws.stop_aid_trial)
+    aid_row.addWidget(ws.stop_trial_button)
+    ctrl.addLayout(aid_row)
+
     row_start = QHBoxLayout()
-    row_start.setSpacing(6)
+    row_start.setSpacing(5)
     ws.start_button = QPushButton("Start Round")
     ws.start_button.setProperty("accent", "primary")
-    ws.start_button.setFont(ui_font(12))
+    ws.start_button.setFont(ui_font(11))
     ws.start_button.clicked.connect(ws.start_round)
     row_start.addWidget(ws.start_button, 1)
     ws.start_record_button = QPushButton("Start + Record")
     ws.start_record_button.setProperty("accent", "record")
-    ws.start_record_button.setFont(ui_font(12))
+    ws.start_record_button.setFont(ui_font(11))
     ws.start_record_button.clicked.connect(ws.start_round_and_record)
     row_start.addWidget(ws.start_record_button, 1)
     ctrl.addLayout(row_start)
 
+    rec_rep_row = QHBoxLayout()
+    rec_rep_row.setSpacing(5)
+    ws.record_toggle_button = QPushButton("● Record")
+    ws.record_toggle_button.setProperty("accent", "record")
+    ws.record_toggle_button.setFont(ui_font(11, QFont.Weight.DemiBold))
+    ws.record_toggle_button.setToolTip("Record .gteg EEG + 8–12 Hz spectrogram + concentric-ring gameplay")
+    ws.record_toggle_button.clicked.connect(ws.toggle_recording)
+    rec_rep_row.addWidget(ws.record_toggle_button, 1)
+
+    ws.replay_button = QPushButton("Replay .gteg")
+    ws.replay_button.setFont(ui_font(11))
+    ws.replay_button.setToolTip("Replay recorded .gteg EEG, 8–12 Hz spectrogram, and concentric-ring gameplay")
+    ws.replay_button.clicked.connect(ws._open_replay_dialog)
+    rec_rep_row.addWidget(ws.replay_button, 1)
+
+    ws.export_video_button = QPushButton("Video")
+    ws.export_video_button.setFont(ui_font(11))
+    ws.export_video_button.setToolTip("Render & replay .mp4 video of recorded .gteg + spectrogram + gameplay")
+    ws.export_video_button.clicked.connect(ws._open_export_video_dialog)
+    rec_rep_row.addWidget(ws.export_video_button)
+    ctrl.addLayout(rec_rep_row)
+
     tilt_row = QHBoxLayout()
-    tilt_row.setSpacing(6)
+    tilt_row.setSpacing(5)
     ws.tilt_checkbox = QCheckBox("Headset Tilt")
-    ws.tilt_checkbox.setFont(ui_font(12))
+    ws.tilt_checkbox.setFont(ui_font(11))
     ws.tilt_checkbox.setToolTip("Optional Unicorn accelerometer left/right roll steering")
     tilt_row.addWidget(ws.tilt_checkbox)
     tilt_row.addStretch()
     ws.set_neutral_button = QPushButton("Set Neutral")
-    ws.set_neutral_button.setFont(ui_font(11))
+    ws.set_neutral_button.setFont(ui_font(10))
     ws.set_neutral_button.clicked.connect(ws.set_tilt_neutral)
     tilt_row.addWidget(ws.set_neutral_button)
     ctrl.addLayout(tilt_row)
 
-    guard_row = QHBoxLayout()
-    guard_row.setSpacing(6)
+    combo_row = QHBoxLayout()
+    combo_row.setSpacing(5)
     guard_lbl = QLabel("Guard")
     guard_lbl.setProperty("role", "secondary")
-    guard_lbl.setFont(ui_font(11))
-    guard_row.addWidget(guard_lbl)
+    guard_lbl.setFont(ui_font(10))
+    combo_row.addWidget(guard_lbl)
     ws.guard_combo = QComboBox()
-    ws.guard_combo.setFont(ui_font(11))
+    ws.guard_combo.setFont(ui_font(10))
     for text, data in (("Dry-Cap", "dry_cap"), ("Standard", "standard"), ("Dropout-Only", "dropout_only")):
         ws.guard_combo.addItem(text, data)
     g_idx = ws.guard_combo.findData(ws.guard.guard_mode)
     if g_idx >= 0:
         ws.guard_combo.setCurrentIndex(g_idx)
     ws.guard_combo.currentIndexChanged.connect(ws._on_guard_combo_changed)
-    guard_row.addWidget(ws.guard_combo, 1)
-    ctrl.addLayout(guard_row)
+    combo_row.addWidget(ws.guard_combo, 1)
 
-    sens_row = QHBoxLayout()
-    sens_row.setSpacing(6)
     sens_lbl = QLabel("Boost")
     sens_lbl.setProperty("role", "secondary")
-    sens_lbl.setFont(ui_font(11))
-    sens_row.addWidget(sens_lbl)
+    sens_lbl.setFont(ui_font(10))
+    combo_row.addWidget(sens_lbl)
     ws.sensitivity_combo = QComboBox()
-    ws.sensitivity_combo.setFont(ui_font(11))
+    ws.sensitivity_combo.setFont(ui_font(10))
     for text, data in (("Easy", "easy"), ("Balanced", "balanced"), ("Challenge", "challenge")):
         ws.sensitivity_combo.addItem(text, data)
     s_idx = ws.sensitivity_combo.findData(ws.engine.sensitivity)
     if s_idx >= 0:
         ws.sensitivity_combo.setCurrentIndex(s_idx)
     ws.sensitivity_combo.currentIndexChanged.connect(ws._on_sensitivity_combo_changed)
-    sens_row.addWidget(ws.sensitivity_combo, 1)
-    ctrl.addLayout(sens_row)
+    combo_row.addWidget(ws.sensitivity_combo, 1)
+    ctrl.addLayout(combo_row)
 
     window_row = QHBoxLayout()
-    window_row.setSpacing(6)
+    window_row.setSpacing(5)
     ws.popout_button = QPushButton("Pop Out")
-    ws.popout_button.setFont(ui_font(12))
+    ws.popout_button.setFont(ui_font(11))
     ws.popout_button.clicked.connect(ws._handle_popout_clicked)
     window_row.addWidget(ws.popout_button, 1)
-    ws.replay_button = QPushButton("Replay .gteg")
-    ws.replay_button.setFont(ui_font(12))
-    ws.replay_button.clicked.connect(ws._open_replay_dialog)
-    window_row.addWidget(ws.replay_button, 1)
     ctrl.addLayout(window_row)
 
-    ws.status_note = QLabel("←/→ or A/D steer · Space start · P pause")
+    ws.status_note = QLabel("Press Without Aid or With Aid (60 s) · ←/→ or A/D steer")
     ws.status_note.setProperty("role", "secondary")
-    ws.status_note.setFont(ui_font(11))
+    ws.status_note.setFont(ui_font(10))
     ws.status_note.setWordWrap(True)
     ctrl.addWidget(ws.status_note)
     ws.controls_card = card
+    return card
+
+
+def populate_runs_card(ws: Any) -> _DockedGlassSurface:
+    """Build the Chronological Unlimited Run Log glass card (`Without Aid` / `With Aid` in time order)."""
+    card = _DockedGlassSurface(radius=14)
+    card.setFixedWidth(284)
+    lay = QVBoxLayout(card)
+    lay.setContentsMargins(11, 8, 11, 8)
+    lay.setSpacing(5)
+
+    hdr_row = QHBoxLayout()
+    hdr_row.setSpacing(4)
+    title = QLabel("Chronological Runs (Time Order)")
+    title.setProperty("role", "section")
+    title.setFont(ui_font(11, QFont.Weight.DemiBold))
+    hdr_row.addWidget(title)
+    hdr_row.addStretch()
+    lay.addLayout(hdr_row)
+
+    ws.runs_summary_label = QLabel("0 runs · Press Without Aid or With Aid (unlimited attempts)")
+    ws.runs_summary_label.setProperty("role", "secondary")
+    ws.runs_summary_label.setFont(mono_font(9))
+    ws.runs_summary_label.setWordWrap(True)
+    lay.addWidget(ws.runs_summary_label)
+
+    ws.runs_list_widget = QListWidget()
+    ws.runs_list_widget.setObjectName("nfChronoRunList")
+    ws.runs_list_widget.setFont(mono_font(10))
+    ws.runs_list_widget.setMinimumHeight(82)
+    ws.runs_list_widget.setMaximumHeight(160)
+    lay.addWidget(ws.runs_list_widget, 1)
+
+    exp_row = QHBoxLayout()
+    exp_row.setSpacing(5)
+    ws.export_runs_csv_button = QPushButton("CSV")
+    ws.export_runs_csv_button.setFont(ui_font(10))
+    ws.export_runs_csv_button.setToolTip("Export all chronological Without-Aid / With-Aid runs to CSV")
+    ws.export_runs_csv_button.clicked.connect(ws._export_runs_csv_dialog)
+    exp_row.addWidget(ws.export_runs_csv_button, 1)
+
+    ws.export_runs_json_button = QPushButton("JSON")
+    ws.export_runs_json_button.setFont(ui_font(10))
+    ws.export_runs_json_button.setToolTip("Export all chronological Without-Aid / With-Aid runs & button presses to JSON")
+    ws.export_runs_json_button.clicked.connect(ws._export_runs_json_dialog)
+    exp_row.addWidget(ws.export_runs_json_button, 1)
+
+    ws.clear_runs_button = QPushButton("Clear")
+    ws.clear_runs_button.setFont(ui_font(10))
+    ws.clear_runs_button.setToolTip("Clear chronological run log")
+    ws.clear_runs_button.clicked.connect(ws.clear_recorded_runs)
+    exp_row.addWidget(ws.clear_runs_button)
+    lay.addLayout(exp_row)
+
+    ws.runs_card = card
     return card
 
 
@@ -752,6 +1142,7 @@ __all__ = [
     "PLUGIN_SHORTCUT",
     "POSTERIOR_BAR_COLORS",
     "PosteriorAlphaHud",
+    "PulseSpectrogramWidget",
     "REPLAY_BADGE_TEXT",
     "REPLAY_FILL_HEX",
     "REPLAY_INK_HEX",
@@ -763,4 +1154,5 @@ __all__ = [
     "_plugin_stylesheet",
     "populate_controls_card",
     "populate_replay_bar",
+    "populate_runs_card",
 ]

@@ -12,7 +12,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
-    QPushButton, QSpinBox, QStyleOptionSpinBox, QToolTip, QWidget,
+    QPushButton, QSpinBox, QStyleOptionSpinBox, QToolButton, QToolTip, QWidget,
 )
 from shiboken6 import isValid
 
@@ -277,8 +277,24 @@ class _HoverBubble(QWidget):
             painter.end()
 
 
+_TOP_BAR_OBJECT_NAMES = ("workspaceToolbar", "detailToolbar")
+
+
+def _is_in_top_bar(widget: QWidget | None) -> bool:
+    if widget is None or not isValid(widget) or widget.isWindow():
+        return False
+    cur = widget.parentWidget()
+    while cur is not None and isValid(cur):
+        if bool(cur.property("topBar")) or cur.objectName() in _TOP_BAR_OBJECT_NAMES:
+            return True
+        if cur.isWindow():
+            break
+        cur = cur.parentWidget()
+    return False
+
+
 class HoverBubbleManager(QObject):
-    """Application-wide event filter displaying immediate hover bubbles on all buttons."""
+    """Application-wide event filter displaying immediate hover bubbles on top-bar icon buttons."""
 
     def __init__(self, app: QApplication):
         super().__init__(app)
@@ -301,14 +317,25 @@ class HoverBubbleManager(QObject):
         return bool(b is not None and b.isVisible())
 
     @staticmethod
-    def resolve_text(button: QAbstractButton) -> str:
+    def is_bubble_button(button: QWidget | None) -> bool:
+        return bool(
+            isinstance(button, QToolButton)
+            and isValid(button)
+            and button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly
+            and button.property("hoverBubbleEnabled")
+            and _is_in_top_bar(button)
+        )
+
+    @classmethod
+    def resolve_text(cls, button: QAbstractButton) -> str:
+        if not cls.is_bubble_button(button):
+            return ""
         custom = button.property("hoverBubble")
         if isinstance(custom, str) and custom.strip():
             return custom.strip()
         for candidate in (
             button.toolTip(),
             button.accessibleName(),
-            button.text().replace("&", ""),
         ):
             if isinstance(candidate, str) and candidate.strip():
                 return candidate.strip()
@@ -341,12 +368,14 @@ class HoverBubbleManager(QObject):
         return b
 
     def show_for(self, button: QAbstractButton) -> bool:
-        if not isValid(button) or not button.isVisible():
-            self.hide_bubble()
+        if not isValid(button) or not button.isVisible() or not self.is_bubble_button(button):
+            if self._anchor is button or not isValid(button):
+                self.hide_bubble()
             return False
         win = button.window()
         if win is None or not isValid(win) or not win.isVisible():
-            self.hide_bubble()
+            if self._anchor is button:
+                self.hide_bubble()
             return False
         text = self.resolve_text(button)
         if not text:
@@ -383,7 +412,7 @@ class HoverBubbleManager(QObject):
         if watched is self._bubble or watched is None or not isValid(watched):
             return False
         etype = event.type()
-        if isinstance(watched, QAbstractButton):
+        if self.is_bubble_button(watched):
             if etype in (QEvent.Type.Enter, QEvent.Type.HoverEnter):
                 self.show_for(watched)
                 return False
@@ -396,9 +425,6 @@ class HoverBubbleManager(QObject):
             if etype in (
                 QEvent.Type.Leave,
                 QEvent.Type.HoverLeave,
-                QEvent.Type.MouseButtonPress,
-                QEvent.Type.Hide,
-                QEvent.Type.Close,
                 QEvent.Type.FocusOut,
             ):
                 if self._anchor is watched:
@@ -406,6 +432,7 @@ class HoverBubbleManager(QObject):
                 return False
             if etype in (
                 QEvent.Type.ToolTipChange,
+                QEvent.Type.DynamicPropertyChange,
                 QEvent.Type.PaletteChange,
                 QEvent.Type.ApplicationPaletteChange,
             ):
@@ -414,7 +441,15 @@ class HoverBubbleManager(QObject):
                 return False
 
         if self._anchor is not None:
-            if not isValid(self._anchor):
+            if not isValid(self._anchor) or not self.is_bubble_button(self._anchor):
+                self.hide_bubble()
+            elif (
+                etype in (QEvent.Type.Enter, QEvent.Type.HoverEnter)
+                and isinstance(watched, QWidget)
+                and watched is not self._anchor
+                and not self._anchor.isAncestorOf(watched)
+                and not watched.isAncestorOf(self._anchor)
+            ):
                 self.hide_bubble()
             elif etype in (
                 QEvent.Type.MouseButtonPress,
@@ -481,7 +516,6 @@ class MacPushButton(_KeyboardFocusMixin, QPushButton):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        install_hover_bubbles()
         self._keyboard_focus = False
         self.setProperty("keyboardFocus", False)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
@@ -515,7 +549,6 @@ class CapsuleSwitch(_KeyboardFocusMixin, QCheckBox):
 
     def __init__(self, text: str = "", parent=None):
         super().__init__(text, parent)
-        install_hover_bubbles()
         self._light: bool | None = None
         self._keyboard_focus = False
         self._progress = 1.0 if self.isChecked() else 0.0
@@ -534,9 +567,6 @@ class CapsuleSwitch(_KeyboardFocusMixin, QCheckBox):
     def set_light(self, light: bool | None = None) -> None:
         self._light = None if light is None else bool(light)
         self.update()
-        mgr = install_hover_bubbles()
-        if mgr is not None:
-            mgr.refresh_anchor(self)
 
     def _on_anim_value(self, value) -> None:
         if not isValid(self):

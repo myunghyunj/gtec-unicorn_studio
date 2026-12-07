@@ -804,11 +804,10 @@ def create_plugin(**_kwargs):
         for doc_text in (readme, user_guide):
             self.assertNotIn("(`Ctrl+3`)", doc_text)
             self.assertNotIn("(`Ctrl+4`)", doc_text)
+            self.assertNotIn("Alpha Calm Trainer", doc_text)
+            self.assertNotIn("Alpha Ring Runner", doc_text)
         self.assertIn("`⌘3`", readme)
-        self.assertIn("`⌘4`", readme)
         self.assertIn("Doodle Jump Neurofeedback (`⌘3`)", user_guide)
-        self.assertIn("Alpha Calm Trainer — Dark (`⌘4`)", user_guide)
-        self.assertIn("Alpha Calm Trainer — Light (`⌘4`)", user_guide)
 
     def test_importing_gteg_while_viewer_paused_syncs_mounted_doodle_play_state(self) -> None:
         fixture = REPO_ROOT / "fixtures" / "sample_replay_check.gteg"

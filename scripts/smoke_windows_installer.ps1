@@ -55,13 +55,15 @@ try {
         !(Test-Path -LiteralPath "$dest\gtec-Unicorn-Studio.exe") -or
         (Test-Path -LiteralPath "$dest\Unicorn-Viewer.exe") -or
         (Test-Path -LiteralPath "$dest\Unicorn-Viewer.bat") -or
-        !(Test-Path -LiteralPath "$dest\plugins\alpha_ring_runner\plugin.py") -or
+        !(Test-Path -LiteralPath "$dest\plugins\doodle_jump\protocol.py") -or
+        (Test-Path -LiteralPath "$dest\plugins\alpha_bar_trainer.py") -or
+        (Test-Path -LiteralPath "$dest\plugins\alpha_ring_runner\plugin.py") -or
         (Get-Content -Raw -LiteralPath $recording) -cne "recording sentinel" -or
         (Get-Content -Raw -LiteralPath $plugin) -cne "# user plugin") {
         throw "Upgrade failed to install the candidate or preserve user data"
     }
     Uninstall-Viewer
-    if ((Test-Path -LiteralPath "$dest\plugins\alpha_ring_runner\plugin.py") -or
+    if ((Test-Path -LiteralPath "$dest\plugins\doodle_jump\protocol.py") -or
         (Get-Content -Raw -LiteralPath $recording) -cne "recording sentinel" -or
         (Get-Content -Raw -LiteralPath $plugin) -cne "# user plugin") {
         throw "Managed-file uninstall or user-file preservation failed"

@@ -60,6 +60,12 @@ _ASSET = re.compile(
 _DEFAULT_URLOPEN = urllib.request.urlopen
 
 BUNDLED_RELEASE_NOTES: dict[str, str] = {
+    "1.2.1": """
+- **Doodle Jump Right-Bottom Concentric Ring & Without/With-Aid Protocol**: Integrated the active `8–12 Hz` concentric target ring (`[R_in, R_out]` teal annulus with overshoot decay) directly into the right bottom of Doodle Jump Neurofeedback (`Without Aid` masks the ring while the monster jumps & boosts; `With Aid` reveals the live modulated concentric ring).
+- **Unlimited Chronological Without-Aid / With-Aid Run Recording**: Press `Without Aid` and `With Aid` any number of times in any order—every button press and completed run is recorded in chronological time order with explicit button label, attempt count, participant ID, and distance across the UI log, CSV/JSON export, and `.gteg` manifest.
+- **Synchronized Record Button, 8–12 Hz Pulse-Train Spectrogram & Gameplay Video Replay**: Record sessions directly from Doodle Jump to replay the `.gteg` 17-channel EEG stream, live/scrubbable `2–25 Hz` STFT `8–12 Hz` alpha pulse-train spectrogram, and concentric-ring Doodle Jump gameplay in lockstep or export `.mp4` gameplay videos.
+- **Streamlined Built-In Plugin Catalog & Top-Bar Icon Hover Bubbles**: Retired `Alpha Calm Trainer` and `Alpha Ring Runner` so Doodle Jump Neurofeedback (`⌘3` / `Ctrl+3`) is the unified built-in game, and restricted custom hover bubbles strictly to top-bar icon buttons.
+""".strip(),
     "1.2.0": """
 - **Alpha Ring Runner Neurofeedback Task**: Active concentric 8–12 Hz alpha intensity modulation (`[R_in, R_out]` teal target ring with overshoot decay), dual-anchor 20 s personal calibration, paired 1-minute `Without Aid` vs. `With Aid` multi-participant distance comparison, CSV/JSON/`.gteg` export, and live `2–25 Hz` STFT alpha pulse-train spectrogram.
 - **Click-to-Fold Game Columns**: Click `Panels ▸` / `◂ Panels` in Doodle Jump or Alpha Ring Runner (or via the `Plugins` submenu) to fold both the plugin sidebar and the host viewer inspector during gameplay while keeping keyboard focus on the canvas.

@@ -119,6 +119,7 @@ class ElectrodeDetail(QMainWindow):
     def _build_header(self, index: int, body: QVBoxLayout):
         self.header = GlassSurface(radius=0, solid=True, border_edge="bottom")
         self.header.setObjectName("detailToolbar")
+        self.header.setProperty("topBar", True)
         self.header.setFixedHeight(int(MATERIAL_METRICS["detailHeaderHeight"]))
         heading = QHBoxLayout(self.header)
         heading.setContentsMargins(12, 4, 12, 4)

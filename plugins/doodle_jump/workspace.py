@@ -5,12 +5,13 @@ from __future__ import annotations
 import bisect
 from datetime import datetime, timezone
 import math
+import os
 from pathlib import Path
 import queue
 import sys
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 import numpy as np
 
@@ -18,9 +19,14 @@ if __package__:
     from .archive_timeline import _ArchiveTimeline, _HostReplayBridge, format_debug_telemetry_line
     from .canvas import DoodleJumpCanvas
     from .hud_widgets import (
-        PosteriorAlphaHud, REPLAY_BADGE_TEXT, WORKSPACE_DIR, _DockedGlassSurface,
-        _plugin_stylesheet, populate_controls_card, populate_replay_bar,
+        PosteriorAlphaHud, PulseSpectrogramWidget, REPLAY_BADGE_TEXT, WORKSPACE_DIR,
+        _DockedGlassSurface, _plugin_stylesheet, populate_controls_card,
+        populate_replay_bar, populate_runs_card,
     )
+    from .protocol import (
+        ChronologicalRunStore, DoodleRunRecord, TRIAL_DURATION_S, VALID_TRIAL_CONDITIONS,
+    )
+    from .spectrogram_buffer import PulseSpectrogramBuffer
 else:
     _PKG_DIR = Path(__file__).resolve().parent
     if str(_PKG_DIR) not in sys.path:
@@ -28,16 +34,24 @@ else:
     from archive_timeline import _ArchiveTimeline, _HostReplayBridge, format_debug_telemetry_line  # type: ignore[no-redef]
     from canvas import DoodleJumpCanvas  # type: ignore[no-redef]
     from hud_widgets import (  # type: ignore[no-redef]
-        PosteriorAlphaHud, REPLAY_BADGE_TEXT, WORKSPACE_DIR, _DockedGlassSurface,
-        _plugin_stylesheet, populate_controls_card, populate_replay_bar,
+        PosteriorAlphaHud, PulseSpectrogramWidget, REPLAY_BADGE_TEXT, WORKSPACE_DIR,
+        _DockedGlassSurface, _plugin_stylesheet, populate_controls_card,
+        populate_replay_bar, populate_runs_card,
     )
+    from protocol import (  # type: ignore[no-redef]
+        ChronologicalRunStore, DoodleRunRecord, TRIAL_DURATION_S, VALID_TRIAL_CONDITIONS,
+    )
+    from spectrogram_buffer import PulseSpectrogramBuffer  # type: ignore[no-redef]
 
 if str(WORKSPACE_DIR) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_DIR))
 
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSlider, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QProcess, QProcessEnvironment, QSignalBlocker, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
+    QMessageBox, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget,
+)
 
 from eeg_materials import material_palette, material_tokens
 from eeg_nf_dsp import (
@@ -63,6 +77,7 @@ class DoodleJumpWorkspace(QWidget):
 
     def __init__(
         self, *, on_start_record: Optional[Callable[[], None]] = None,
+        on_toggle_record: Optional[Callable[[], None]] = None,
         is_recording_active: Optional[Callable[[], bool]] = None,
         on_toggle_popout: Optional[Callable[[], None]] = None,
         on_first_frame: Optional[Callable[[], None]] = None,
@@ -80,6 +95,7 @@ class DoodleJumpWorkspace(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         self._on_start_record_cb = on_start_record
+        self._on_toggle_record_cb = on_toggle_record or on_start_record
         self._is_recording_active_cb = is_recording_active
         self._on_toggle_popout_cb = on_toggle_popout
         self._on_first_frame_cb = on_first_frame
@@ -88,7 +104,10 @@ class DoodleJumpWorkspace(QWidget):
         self._owner_plugin: Any = next(
             (
                 getattr(cb, "__self__", None)
-                for cb in (on_replay_mode_changed, on_toggle_popout, on_start_record, on_first_frame, get_recorded_samples)
+                for cb in (
+                    on_replay_mode_changed, on_toggle_popout, on_toggle_record,
+                    on_start_record, on_first_frame, get_recorded_samples,
+                )
                 if getattr(cb, "__self__", None) is not None
             ),
             None,
@@ -110,6 +129,10 @@ class DoodleJumpWorkspace(QWidget):
         self.calibrator = BaselineCalibrator(duration_s=CALIBRATION_DURATION_S)
         self.engine = DoodleJumpEngine(seed=2026, sensitivity=sensitivity)
         self.tape = GameSessionTape(state_hz=20.0)
+        self.run_store = ChronologicalRunStore(initial_participants=("P1",))
+        self.spectrogram_buf = PulseSpectrogramBuffer(span_s=60.0, channel_mode="oz")
+        self._active_participant_id: str = "P1"
+        self._trial_duration_s: float = TRIAL_DURATION_S
         self._live_recorder_session: bool = False
         self._latest_rec_sample_idx: Optional[int] = None
         self._last_tick_mono_s: float = time.monotonic()
@@ -120,6 +143,9 @@ class DoodleJumpWorkspace(QWidget):
         self._last_valid_enqueue_mono_s: Optional[float] = None
         self._first_frame_notified: bool = False
         self._bt_error_active: bool = False
+        self._video_export_proc: Optional[QProcess] = None
+        self._video_export_target: Optional[Path] = None
+        self._video_open_on_finish: bool = False
 
         # Crash-durable 1 Hz diagnostic telemetry & event log (zero lingering open FDs)
         self._debug_log_lock = threading.Lock()
@@ -132,6 +158,8 @@ class DoodleJumpWorkspace(QWidget):
 
         # Replay & deterministic archive-render state (strictly decoupled from live Bluetooth)
         self._replay_mode = self._exiting_replay = self._replay_playing = False
+        self._syncing_from_host_replay: bool = False
+        self._replay_archive_path: Optional[Path] = None
         self._replay_session: Optional[GtegSession] = None
         self._replay_states: list[dict[str, Any]] = []
         self._replay_index: int = 0
@@ -186,6 +214,19 @@ class DoodleJumpWorkspace(QWidget):
     @property
     def light(self) -> bool:
         return self._light
+
+    @property
+    def active_participant_id(self) -> str:
+        return self._active_participant_id
+
+    @property
+    def trial_duration_s(self) -> float:
+        return self._trial_duration_s
+
+    def set_trial_duration(self, duration_s: float) -> None:
+        if not math.isfinite(float(duration_s)) or float(duration_s) < 1.0:
+            raise ValueError(f"duration_s must be >= 1.0 and finite, got {duration_s}")
+        self._trial_duration_s = float(duration_s)
 
     # --- 1 Hz Diagnostic Telemetry & Event Log ---
 
@@ -251,7 +292,23 @@ class DoodleJumpWorkspace(QWidget):
             )
         self._write_debug_line(line)
 
+    def shutdown_background_tasks(self) -> None:
+        proc = self._video_export_proc
+        self._video_export_proc = None
+        if proc is not None:
+            try:
+                proc.finished.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            if proc.state() != QProcess.ProcessState.NotRunning:
+                proc.terminate()
+                if not proc.waitForFinished(1500):
+                    proc.kill()
+                    proc.waitForFinished(1000)
+            proc.deleteLater()
+
     def closeEvent(self, event: Any) -> None:
+        self.shutdown_background_tasks()
         self.close_debug_log()
         super().closeEvent(event)
 
@@ -269,23 +326,37 @@ class DoodleJumpWorkspace(QWidget):
         self.canvas.pauseToggleRequested.connect(self.toggle_pause)
         self.canvas.foldPanelsRequested.connect(self.toggle_side_panels)
         left_col.addWidget(self.canvas, 1)
+
+        self.spectrogram_widget = PulseSpectrogramWidget()
+        left_col.addWidget(self.spectrogram_widget)
         left_col.addWidget(populate_replay_bar(self))
         root.addLayout(left_col, 1)
 
-        self.side_panel = QWidget()
+        self.side_panel = QScrollArea()
         self.side_panel.setObjectName("doodleSidePanel")
-        self.side_panel.setFixedWidth(284)
-        right_col = QVBoxLayout(self.side_panel)
-        right_col.setContentsMargins(0, 0, 0, 0)
-        right_col.setSpacing(8)
+        self.side_panel.setFrameShape(QFrame.Shape.NoFrame)
+        self.side_panel.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.side_panel.setWidgetResizable(True)
+        self.side_panel.setFixedWidth(306)
+
+        side_inner = QWidget()
+        side_inner.setObjectName("doodleSideInner")
+        right_col = QVBoxLayout(side_inner)
+        right_col.setContentsMargins(0, 0, 4, 0)
+        right_col.setSpacing(7)
         self.alpha_hud = PosteriorAlphaHud()
         self.alpha_hud.setFixedWidth(284)
         self.alpha_hud.channelModeChanged.connect(self.set_channel_mode)
         self.alpha_hud.foldRequested.connect(self.toggle_side_panels)
         right_col.addWidget(self.alpha_hud)
         right_col.addWidget(populate_controls_card(self))
+        right_col.addWidget(populate_runs_card(self))
         right_col.addStretch(1)
+        self.side_panel.setWidget(side_inner)
         root.addWidget(self.side_panel)
+
+        self.stop_trial_button.setEnabled(False)
+        self._refresh_runs_ui()
 
     # --- Theme & Appearance ---
 
@@ -297,8 +368,10 @@ class DoodleJumpWorkspace(QWidget):
             self.setPalette(material_palette(tokens))
             self.setStyleSheet(_plugin_stylesheet(tokens))
             self.canvas.set_light(self._light)
+            self.spectrogram_widget.set_light(self._light)
             self.alpha_hud.set_light(self._light)
             self.controls_card.set_light(self._light)
+            self.runs_card.set_light(self._light)
             self.replay_bar.set_light(self._light)
         finally:
             self._applying_light = False
@@ -450,6 +523,46 @@ class DoodleJumpWorkspace(QWidget):
             or (rec_ctrl is not None and getattr(rec_ctrl, "worker", None) is not None)
         )
 
+    def _is_recording_currently_active(self) -> bool:
+        viewer = self._resolve_host_viewer()
+        if viewer is not None:
+            buf = getattr(viewer, "buffer", None)
+            rec = getattr(buf, "recorder", None) if buf is not None else None
+            if rec is not None and (getattr(rec, "recording", False) or getattr(rec, "pending", False)):
+                return True
+        if self._is_recording_active_cb is not None:
+            try:
+                if bool(self._is_recording_active_cb()):
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+        return bool(self.tape.recording)
+
+    def _is_save_worker_inflight(self) -> bool:
+        viewer = self._resolve_host_viewer()
+        rec_ctrl = getattr(viewer, "recording", None) if viewer is not None else None
+        return bool(rec_ctrl is not None and getattr(rec_ctrl, "worker", None) is not None)
+
+    def _sync_record_button_ui(self) -> None:
+        saving = self._is_save_worker_inflight()
+        rec_on = self._is_recording_currently_active()
+        if saving:
+            if self.record_toggle_button.text() != "Saving…":
+                self.record_toggle_button.setText("Saving…")
+            if self.record_toggle_button.isEnabled():
+                self.record_toggle_button.setEnabled(False)
+        elif rec_on:
+            if self.record_toggle_button.text() != "■ Stop Rec":
+                self.record_toggle_button.setText("■ Stop Rec")
+            if not self.record_toggle_button.isEnabled():
+                self.record_toggle_button.setEnabled(True)
+        else:
+            if self.record_toggle_button.text() != "● Record":
+                self.record_toggle_button.setText("● Record")
+            allow_rec = not self._replay_mode and not self._standalone_replay_only
+            if self.record_toggle_button.isEnabled() != allow_rec:
+                self.record_toggle_button.setEnabled(allow_rec)
+
     def drain_raw_queue(self, *, update_engine: bool = True) -> tuple[list[AlphaEstimate], Optional[ArtifactStatus]]:
         """Drain queued raw frames in exact 250 Hz sample order (thread-safe via `_dsp_lock`)."""
         new_estimates: list[AlphaEstimate] = []
@@ -470,6 +583,15 @@ class DoodleJumpWorkspace(QWidget):
                 if update_engine:
                     last_status = self.guard.update(eeg, tel, arrival_mono_s)
                     sample_clean = self.guard.last_sample_clean
+
+                trial_el = (
+                    self.engine.trial_elapsed_s
+                    if (self.engine.trial_mode in VALID_TRIAL_CONDITIONS and self.engine.state == "playing")
+                    else None
+                )
+                self.spectrogram_buf.push_frame(eeg, tel, trial_elapsed_s=trial_el)
+                if last_status is not None and not last_status.signal_ok:
+                    self.spectrogram_buf.mark_gap()
 
                 ests = self.tracker.push_frame(
                     eeg, tel, arrival_mono_s, recorded_sample_index=rec_idx, sample_clean=sample_clean
@@ -497,6 +619,7 @@ class DoodleJumpWorkspace(QWidget):
                 self.tracker.set_channel_mode(mode)
                 self.engine.set_channel_mode(mode)
                 self.guard.set_channel_mode(mode)
+                self.spectrogram_buf.set_channel_mode(mode)
                 if self.calibrator.active and self.calibrator.channel_mode != mode:
                     self.calibrator.cancel()
                     self.engine.set_calibrating(False)
@@ -592,6 +715,7 @@ class DoodleJumpWorkspace(QWidget):
             if result is not None:
                 self.set_channel_mode(result.channel_mode)
                 self.engine.set_calibration(result)
+                self.run_store.set_participant_calibration(self._active_participant_id, result.to_dict())
                 self.tape.set_calibration(result)
                 self.tape.record_event(
                     "CALIBRATION_END", condition="CALIBRATION", mono_s=now,
@@ -599,6 +723,7 @@ class DoodleJumpWorkspace(QWidget):
                     detail=f"baseline={result.baseline_median_uv2:.2f} target={result.target_uv2:.2f} n={result.n_estimates}",
                 )
                 clean_n, valid_n = self.calibrator.clean_count, self.calibrator.valid_count
+                r_in_uv2, r_out_uv2 = self.engine.ring_in_uv2, self.engine.ring_out_uv2
         self.calibrate_button.setText("Calibrate (20 s)")
         if result is not None:
             self.log_debug_event(
@@ -608,7 +733,265 @@ class DoodleJumpWorkspace(QWidget):
                 f"used_fallback={result.used_fallback} used_all_valid_fallback={result.used_all_valid_fallback}",
             )
             tag = " (fallback)" if result.used_fallback else (f" (n={result.n_estimates} dry-cap valid)" if result.used_all_valid_fallback else f" (n={result.n_estimates})")
-            self.status_note.setText(f"Baseline {result.baseline_median_uv2:.1f} µV² · Target {result.target_uv2:.1f} µV²{tag}")
+            self.status_note.setText(
+                f"Baseline {result.baseline_median_uv2:.1f} µV² · Ring [{r_in_uv2:.1f}–{r_out_uv2:.1f} µV²]{tag}"
+            )
+
+    # --- Participant Roster & Chronological Without-Aid / With-Aid Trials ---
+
+    def _on_participant_changed(self, raw_text: str) -> None:
+        if self._replay_mode:
+            return
+        pid = self.run_store.ensure_participant(raw_text)
+        self._active_participant_id = pid
+        saved_cal = self.run_store.get_participant_calibration(pid)
+        if saved_cal is not None and isinstance(saved_cal.get("baseline_median_uv2"), (int, float)):
+            base_u = float(saved_cal["baseline_median_uv2"])
+            targ_u = float(saved_cal.get("target_uv2") or base_u * 1.25)
+            if base_u > 0.0:
+                with self._dsp_lock:
+                    self.engine.set_baseline(base_u, targ_u)
+
+    def set_participant(self, participant_id: str) -> str:
+        pid = self.run_store.ensure_participant(participant_id)
+        self._active_participant_id = pid
+        with QSignalBlocker(self.participant_combo):
+            idx = self.participant_combo.findText(pid)
+            if idx < 0:
+                self.participant_combo.addItem(pid)
+                idx = self.participant_combo.findText(pid)
+            self.participant_combo.setCurrentIndex(max(0, idx))
+            self.participant_combo.setEditText(pid)
+        self._on_participant_changed(pid)
+        return pid
+
+    def add_next_participant(self) -> str:
+        if self._replay_mode:
+            return self._active_participant_id
+        pid = self.run_store.add_next_participant()
+        self.set_participant(pid)
+        self.status_note.setText(f"Selected participant {pid}. Calibrate or press Without Aid / With Aid.")
+        return pid
+
+    @staticmethod
+    def _format_run_item_text(rec: DoodleRunRecord) -> str:
+        ts_short = ""
+        if "T" in rec.completed_utc_iso:
+            ts_short = rec.completed_utc_iso.split("T", 1)[1][:8]
+        prefix_ts = f"{ts_short} · " if ts_short else ""
+        return (
+            f"#{rec.run_index} · {prefix_ts}{rec.participant_id} · "
+            f"{rec.button_label} (#{rec.condition_attempt}) · {rec.distance_m:,.0f} m"
+        )
+
+    def _refresh_runs_ui(self, runs_override: Optional[Sequence[DoodleRunRecord]] = None) -> None:
+        runs = tuple(runs_override) if runs_override is not None else self.run_store.runs
+        self.runs_list_widget.clear()
+        for rec in runs:
+            self.runs_list_widget.addItem(self._format_run_item_text(rec))
+        if self.runs_list_widget.count() > 0:
+            self.runs_list_widget.scrollToBottom()
+
+        if not runs:
+            self.runs_summary_label.setText("0 runs · Press Without Aid or With Aid (unlimited attempts)")
+            return
+        wo_vals = [r.distance_m for r in runs if r.condition == "without_aid"]
+        wi_vals = [r.distance_m for r in runs if r.condition == "with_aid"]
+        parts: list[str] = [f"{len(runs)} run{'s' if len(runs) != 1 else ''}"]
+        if wo_vals:
+            parts.append(f"Without Aid {float(np.mean(wo_vals)):,.0f}m (n={len(wo_vals)})")
+        if wi_vals:
+            parts.append(f"With Aid {float(np.mean(wi_vals)):,.0f}m (n={len(wi_vals)})")
+        if wo_vals and wi_vals:
+            delta = float(np.mean(wi_vals)) - float(np.mean(wo_vals))
+            parts.append(f"Δ {delta:+,.0f}m")
+        self.runs_summary_label.setText(" · ".join(parts))
+
+    def start_without_aid_trial(self) -> None:
+        self.start_aid_trial("without_aid")
+
+    def start_with_aid_trial(self) -> None:
+        self.start_aid_trial("with_aid")
+
+    def start_aid_trial(
+        self,
+        condition: str,
+        *,
+        duration_s: Optional[float] = None,
+        mono_s: Optional[float] = None,
+    ) -> None:
+        """Start a chronological `Without Aid` (ring masked) or `With Aid` (ring visible) run."""
+        if self._standalone_replay_only:
+            return
+        if self._replay_mode:
+            self.exit_replay_mode()
+        norm_c = str(condition or "").strip().lower()
+        if norm_c not in VALID_TRIAL_CONDITIONS:
+            raise ValueError(f"condition must be one of {VALID_TRIAL_CONDITIONS}, got {condition!r}")
+        dur = float(duration_s) if duration_s is not None else self._trial_duration_s
+        now = float(mono_s) if mono_s is not None and math.isfinite(float(mono_s)) else time.monotonic()
+        pid = self.run_store.ensure_participant(self.participant_combo.currentText() or self._active_participant_id)
+        self._active_participant_id = pid
+
+        with self._dsp_lock:
+            if self.calibrator.active:
+                self.calibrator.cancel()
+                self.engine.set_calibrating(False)
+            self._bt_error_active = False
+            # If switching mid-trial, mark previous press aborted before logging new chronological press
+            if self.engine.trial_mode in VALID_TRIAL_CONDITIONS and self.engine.state in ("playing", "paused", "artifact_pause"):
+                abort_evs = self.engine.abort_aid_trial(mono_s=now, recorded_sample_index=self._latest_rec_sample_idx)
+                self.tape.record_events(abort_evs)
+                self.run_store.mark_press_aborted()
+
+            press_ev = self.run_store.record_button_press(
+                norm_c,
+                participant_id=pid,
+                pressed_mono_s=now,
+            )
+            self.spectrogram_buf.begin_trial()
+            events = self.engine.start_aid_trial(
+                norm_c,
+                participant_id=pid,
+                condition_attempt=press_ev.condition_attempt,
+                press_index=press_ev.press_index,
+                duration_s=dur,
+                mono_s=now,
+                recorded_sample_index=self._latest_rec_sample_idx,
+            )
+            self.tape.record_events(events)
+            snap = self.engine.snapshot(now, recorded_sample_index=self._latest_rec_sample_idx)
+            self.tape.record_game_state(snap, force=True)
+            self.tape.update_game_manifest(
+                {
+                    "protocol_runs": self.run_store.to_manifest_payload(
+                        active_participant_id=pid,
+                        channel_mode=self.engine.channel_mode,
+                    )
+                }
+            )
+
+        self.calibrate_button.setText("Calibrate (20 s)")
+        self.stop_trial_button.setEnabled(True)
+        self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+        ring_state = "concentric ring hidden" if norm_c == "without_aid" else "concentric ring visible"
+        self.status_note.setText(
+            f"Press #{press_ev.press_index}: {pid} · {press_ev.button_label} #{press_ev.condition_attempt} "
+            f"({dur:.0f} s, {ring_state})"
+        )
+        self.log_debug_event(
+            "AID_TRIAL_START",
+            f"press={press_ev.press_index} participant={pid} button=\"{press_ev.button_label}\" "
+            f"attempt={press_ev.condition_attempt} duration_s={dur:.1f}",
+        )
+
+    def stop_aid_trial(self) -> None:
+        """Cancel an active `Without Aid` / `With Aid` trial cleanly."""
+        if self._replay_mode:
+            return
+        now = time.monotonic()
+        with self._dsp_lock:
+            events = self.engine.abort_aid_trial(mono_s=now, recorded_sample_index=self._latest_rec_sample_idx)
+            if not events:
+                self.stop_trial_button.setEnabled(False)
+                return
+            self.run_store.mark_press_aborted()
+            self.spectrogram_buf.end_trial()
+            self.tape.record_events(events)
+            snap = self.engine.snapshot(now, recorded_sample_index=self._latest_rec_sample_idx)
+            self.tape.record_game_state(snap, force=True)
+            self.tape.update_game_manifest(
+                {
+                    "protocol_runs": self.run_store.to_manifest_payload(
+                        active_participant_id=self._active_participant_id,
+                        channel_mode=self.engine.channel_mode,
+                    )
+                }
+            )
+        self.stop_trial_button.setEnabled(False)
+        self.canvas.set_snapshot(snap, calibrating_progress=None, dt_s=0.0)
+        self.status_note.setText("Cancelled active trial. Press Without Aid or With Aid for a new run.")
+        self.log_debug_event("AID_TRIAL_ABORT", f"participant={self._active_participant_id}")
+
+    def _handle_completed_aid_trial_locked(self, now: float) -> Optional[DoodleRunRecord]:
+        summary = self.engine.last_completed_trial_summary
+        if summary is None:
+            return None
+        record = self.run_store.record_completed_run(**summary)
+        self.spectrogram_buf.freeze_completed_trial(
+            duration_s=max(1.0, record.duration_active_s),
+            boost_intervals=record.boost_intervals,
+            label=f"Run #{record.run_index} · {record.participant_id} · {record.display_tag} · {record.distance_m:,.0f} m",
+        )
+        snap = self.engine.snapshot(now, recorded_sample_index=self._latest_rec_sample_idx)
+        self.tape.record_game_state(snap, force=True)
+        self.tape.update_game_manifest(
+            {
+                "protocol_runs": self.run_store.to_manifest_payload(
+                    active_participant_id=self._active_participant_id,
+                    channel_mode=self.engine.channel_mode,
+                )
+            }
+        )
+        return record
+
+    def clear_recorded_runs(self) -> None:
+        if self._replay_mode:
+            return
+        with self._dsp_lock:
+            self.run_store.clear_runs(keep_participants=True)
+            self.spectrogram_buf.clear_frozen_trial()
+            if self.tape.recording:
+                self.tape.update_game_manifest(
+                    {
+                        "protocol_runs": self.run_store.to_manifest_payload(
+                            active_participant_id=self._active_participant_id,
+                            channel_mode=self.engine.channel_mode,
+                        )
+                    }
+                )
+        self._refresh_runs_ui()
+        self.status_note.setText("Cleared chronological run log.")
+
+    def _export_runs_csv_dialog(self) -> Optional[Path]:
+        default_path = Path.home() / "Documents" / "doodle_jump_chronological_runs.csv"
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Chronological Without-Aid / With-Aid Runs (CSV)",
+            str(default_path),
+            "CSV Table (*.csv)",
+        )
+        if not path:
+            return None
+        out = self.run_store.export_csv(Path(path))
+        self.status_note.setText(f"Exported {len(self.run_store.runs)} chronological run(s) -> {out.name}")
+        return out
+
+    def _export_runs_json_dialog(self) -> Optional[Path]:
+        default_path = Path.home() / "Documents" / "doodle_jump_chronological_runs.json"
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Chronological Without-Aid / With-Aid Runs (JSON)",
+            str(default_path),
+            "JSON Document (*.json)",
+        )
+        if not path:
+            return None
+        out = self.run_store.export_json(
+            Path(path),
+            active_participant_id=self._active_participant_id,
+            channel_mode=self.engine.channel_mode,
+        )
+        self.status_note.setText(f"Exported chronological runs & button presses -> {out.name}")
+        return out
+
+    def toggle_recording(self) -> None:
+        """Start or stop `.gteg` recording (capturing EEG + spectrogram + concentric-ring gameplay)."""
+        if self._standalone_replay_only or self._replay_mode:
+            return
+        if self._on_toggle_record_cb is not None:
+            self._on_toggle_record_cb()
+        self._sync_record_button_ui()
 
     def start_round(self) -> None:
         if self._standalone_replay_only:
@@ -621,6 +1004,10 @@ class DoodleJumpWorkspace(QWidget):
             if self.calibrator.active:
                 self.calibrator.cancel()
                 self.engine.set_calibrating(False)
+            if self.engine.trial_mode in VALID_TRIAL_CONDITIONS and self.engine.state in ("playing", "paused", "artifact_pause"):
+                self.run_store.mark_press_aborted()
+            self.spectrogram_buf.end_trial()
+            self.spectrogram_buf.clear_frozen_trial()
             self._bt_error_active = False
             events = self.engine.start_round(mono_s=now, recorded_sample_index=self._latest_rec_sample_idx)
             self.tape.record_events(events)
@@ -628,6 +1015,7 @@ class DoodleJumpWorkspace(QWidget):
             self.tape.record_game_state(snap, force=True)
             r_idx, b_uv2, t_uv2, sens = self.engine.round_index, self.engine.baseline_uv2, self.engine.target_uv2, self.engine.sensitivity
         self.calibrate_button.setText("Calibrate (20 s)")
+        self.stop_trial_button.setEnabled(False)
         self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
         self.status_note.setText("Round live! Raise posterior 8–12 Hz alpha for stronger jumps.")
         self.log_debug_event("ROUND_START", f"round={r_idx} baseline={b_uv2:.2f} target={t_uv2:.2f} sensitivity={sens}")
@@ -675,6 +1063,10 @@ class DoodleJumpWorkspace(QWidget):
                     "channel_mode": self.engine.channel_mode, "guard_mode": self.guard.guard_mode,
                     "sensitivity": self.engine.sensitivity, "baseline_uv2": self.engine.baseline_uv2,
                     "target_uv2": self.engine.target_uv2, "destination": str(path),
+                    "protocol_runs": self.run_store.to_manifest_payload(
+                        active_participant_id=self._active_participant_id,
+                        channel_mode=self.engine.channel_mode,
+                    ),
                 },
             )
             if self.engine.calibration is not None:
@@ -686,6 +1078,7 @@ class DoodleJumpWorkspace(QWidget):
             snap = self.engine.snapshot(start_mono_s, recorded_sample_index=init_idx)
             self.tape.record_game_state(snap, force=True)
         self.replay_button.setEnabled(False)
+        self._sync_record_button_ui()
         self.log_debug_event("RECORD_START", f"path={path}")
 
     def capture_immutable_save_payload(
@@ -712,6 +1105,10 @@ class DoodleJumpWorkspace(QWidget):
                 "sensitivity": self.engine.sensitivity, "baseline_uv2": self.engine.baseline_uv2,
                 "target_uv2": self.engine.target_uv2, "best_score": self.engine.best_score,
                 "rounds_played": self.engine.round_index, "dropout_resets": self.tracker.bt_reset_count,
+                "protocol_runs": self.run_store.to_manifest_payload(
+                    active_participant_id=self._active_participant_id,
+                    channel_mode=self.engine.channel_mode,
+                ),
             }
             if self.engine.calibration is not None:
                 game_manifest["calibration"] = self.engine.calibration.to_dict()
@@ -730,22 +1127,154 @@ class DoodleJumpWorkspace(QWidget):
 
     # --- .gteg Replay Mode & Deterministic Archive Render Seeking ---
 
+    def _default_recent_gteg_path(self) -> Optional[Path]:
+        if self._replay_archive_path is not None and self._replay_archive_path.is_file():
+            return self._replay_archive_path
+        for owner in (getattr(self, "parent_plugin", None), self._owner_plugin):
+            last_p = getattr(owner, "last_enriched_gteg", None) if owner is not None else None
+            if isinstance(last_p, Path) and last_p.is_file():
+                return last_p
+        return None
+
+    def replay_gteg_session(self, gteg_path: Path | str) -> bool:
+        """Start synchronized `.gteg` EEG + `8–12 Hz` spectrogram + concentric-ring gameplay replay."""
+        if self._is_host_recording_busy():
+            raise RuntimeError("Cannot load .gteg replay while a recording is active or saving.")
+        target = Path(gteg_path).expanduser().resolve()
+        viewer = self._resolve_host_viewer()
+        importer = getattr(viewer, "gteg_importer", None) if viewer is not None else None
+        if (
+            importer is not None
+            and not self._standalone_replay_only
+            and callable(getattr(importer, "import_file", None))
+        ):
+            return bool(importer.import_file(target))
+        self.load_replay_gteg(target)
+        return True
+
     def _open_replay_dialog(self) -> None:
         if self._is_host_recording_busy():
             self.status_note.setText("Stop and save the active recording before loading a .gteg replay.")
             return
+        recent = self._default_recent_gteg_path()
+        init_dir = str(recent) if recent is not None else str(WORKSPACE_DIR)
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Open Recorded .gteg Session for Replay",
-            str(WORKSPACE_DIR),
+            init_dir,
             "Unicorn EEG Archive (*.gteg)",
         )
         if not path or self._is_host_recording_busy():
             return
         try:
-            self.load_replay_gteg(Path(path))
+            self.replay_gteg_session(Path(path))
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Could not load .gteg replay", str(exc))
+
+    def render_replay_video_mp4(
+        self,
+        gteg_path: Path | str,
+        out_mp4: Optional[Path | str] = None,
+        *,
+        fps: int = 20,
+        max_duration_s: Optional[float] = None,
+        background: bool = False,
+        open_after: bool = False,
+    ) -> Optional[dict[str, Any]]:
+        """Render `.mp4` video of `.gteg` + `8–12 Hz` spectrogram + concentric-ring gameplay."""
+        src = Path(gteg_path).expanduser().resolve()
+        if not src.is_file():
+            raise FileNotFoundError(f".gteg file not found: {src}")
+        dst = (
+            Path(out_mp4).expanduser().resolve()
+            if out_mp4 is not None
+            else src.with_name(f"{src.stem}_doodle_replay.mp4")
+        )
+        if not background:
+            from nf_doodle_replay import render_doodle_replay_mp4
+
+            res = render_doodle_replay_mp4(src, out_mp4=dst, fps=fps, max_duration_s=max_duration_s)
+            if res.get("created"):
+                self.status_note.setText(f"Saved gameplay replay video -> {dst.name}")
+            else:
+                self.status_note.setText(f"Video export failed: {res.get('error')}")
+            return res
+
+        if self._video_export_proc is not None and self._video_export_proc.state() != QProcess.ProcessState.NotRunning:
+            self.status_note.setText("A gameplay video export is already in progress.")
+            return None
+
+        replay_script = (WORKSPACE_DIR / "src" / "nf_doodle_replay.py").resolve()
+        if not replay_script.is_file():
+            replay_script = (WORKSPACE_DIR / "nf_doodle_replay.py").resolve()
+        cmd_args = [str(replay_script), "--gteg", str(src), "--out-mp4", str(dst), "--fps", str(int(fps))]
+        if max_duration_s is not None and math.isfinite(float(max_duration_s)) and float(max_duration_s) > 0:
+            cmd_args.extend(["--max-duration-s", str(float(max_duration_s))])
+
+        proc = QProcess(self)
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("QT_QPA_PLATFORM", "offscreen")
+        proc.setProcessEnvironment(env)
+        proc.setWorkingDirectory(str(WORKSPACE_DIR))
+        self._video_export_proc = proc
+        self._video_export_target = dst
+        self._video_open_on_finish = bool(open_after)
+        self.export_video_button.setEnabled(False)
+        self.export_video_button.setText("Video…")
+        self.status_note.setText(f"Rendering gameplay + spectrogram video -> {dst.name}…")
+        proc.finished.connect(self._on_video_export_finished)
+        proc.start(sys.executable, cmd_args)
+        return None
+
+    def _on_video_export_finished(self, exit_code: int, _exit_status: Any) -> None:
+        proc = self._video_export_proc
+        self._video_export_proc = None
+        dst = self._video_export_target
+        open_after = self._video_open_on_finish
+        self._video_export_target = None
+        self._video_open_on_finish = False
+        err_out = ""
+        if proc is not None:
+            try:
+                err_out = bytes(proc.readAllStandardError()).decode("utf-8", errors="replace").strip()
+            except Exception:  # noqa: BLE001
+                err_out = ""
+            proc.deleteLater()
+        self.export_video_button.setText("Video")
+        self.export_video_button.setEnabled(True)
+        if exit_code == 0 and dst is not None and dst.is_file() and dst.stat().st_size > 0:
+            self.status_note.setText(f"Saved gameplay video -> {dst.name}")
+            if open_after and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(dst)))
+        else:
+            tail = err_out.splitlines()[-1] if err_out else f"exit code {exit_code}"
+            self.status_note.setText(f"Gameplay video export failed: {tail}")
+
+    def _open_export_video_dialog(self) -> None:
+        if self._is_host_recording_busy():
+            self.status_note.setText("Stop and save the active recording before exporting gameplay video.")
+            return
+        src = self._default_recent_gteg_path()
+        if src is None:
+            picked_src, _ = QFileDialog.getOpenFileName(
+                self,
+                "Select Recorded .gteg Session to Render Gameplay Video",
+                str(WORKSPACE_DIR),
+                "Unicorn EEG Archive (*.gteg)",
+            )
+            if not picked_src:
+                return
+            src = Path(picked_src)
+        default_mp4 = src.with_name(f"{src.stem}_doodle_replay.mp4")
+        out_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Gameplay + Spectrogram Replay Video (.mp4)",
+            str(default_mp4),
+            "MPEG-4 Video (*.mp4)",
+        )
+        if not out_path:
+            return
+        self.render_replay_video_mp4(src, Path(out_path), background=True, open_after=True)
 
     def set_deterministic_render_mode(self, enabled: bool) -> None:
         """Enable or disable deterministic offscreen frame-stepping (stops internal QTimers)."""
@@ -753,7 +1282,7 @@ class DoodleJumpWorkspace(QWidget):
         self._deterministic_render_mode = flag
         if flag:
             self._tick_timer.stop()
-            for surface in (self.alpha_hud, self.controls_card, self.replay_bar):
+            for surface in (self.alpha_hud, self.controls_card, self.runs_card, self.replay_bar):
                 surf_timer = getattr(surface, "_timer", None)
                 if surf_timer is not None and callable(getattr(surf_timer, "stop", None)):
                     surf_timer.stop()
@@ -772,9 +1301,11 @@ class DoodleJumpWorkspace(QWidget):
         """Load a `.gteg` session onto the authentic Qt workspace for deterministic frame seeking."""
         if isinstance(session, GtegSession):
             sess = session
+            resolved_p = Path(path).resolve() if path is not None else None
             label_name = Path(path).name if path is not None else "session.gteg"
         else:
             p = Path(session)
+            resolved_p = p.resolve()
             sess = read_gteg(p, verify_checksums=True)
             label_name = Path(path).name if path is not None else p.name
 
@@ -796,6 +1327,7 @@ class DoodleJumpWorkspace(QWidget):
         )
         self._unbind_host_replay()
         self._archive_timeline, self._replay_session, self._replay_states = timeline, sess, timeline.states
+        self._replay_archive_path = resolved_p
         self._replay_mode = True
         self._clear_raw_queue()
         self._replay_playing = bool(show_replay_bar) and not self._deterministic_render_mode
@@ -828,8 +1360,17 @@ class DoodleJumpWorkspace(QWidget):
         self.calibrate_button.setEnabled(live_controls_ok)
         self.start_button.setEnabled(live_controls_ok)
         self.start_record_button.setEnabled(live_controls_ok)
-        for w in (self.alpha_hud.mode_combo, self.guard_combo, self.sensitivity_combo, self.tilt_checkbox, self.set_neutral_button):
+        self.without_aid_button.setEnabled(live_controls_ok)
+        self.with_aid_button.setEnabled(live_controls_ok)
+        self.stop_trial_button.setEnabled(False)
+        for w in (
+            self.participant_combo, self.next_participant_button,
+            self.alpha_hud.mode_combo, self.guard_combo, self.sensitivity_combo,
+            self.tilt_checkbox, self.set_neutral_button, self.clear_runs_button,
+        ):
             w.setEnabled(False)
+        self._sync_record_button_ui()
+        self._refresh_runs_ui(runs_override=timeline.protocol_run_store.runs)
         self.status_note.setText(
             f"{REPLAY_BADGE_TEXT} · {label_name} (source={timeline.source_mode}, {len(timeline.states)} frames)"
         )
@@ -869,7 +1410,11 @@ class DoodleJumpWorkspace(QWidget):
         else:
             t_rel = 0.0
         self._replay_time_s = t_rel
-        self._seek_and_sync_replay_ui(t_rel)
+        self._syncing_from_host_replay = True
+        try:
+            self._seek_and_sync_replay_ui(t_rel)
+        finally:
+            self._syncing_from_host_replay = False
 
     def _on_host_replay_pause(self, frozen: bool) -> None:
         if not self._replay_mode:
@@ -927,6 +1472,9 @@ class DoodleJumpWorkspace(QWidget):
             calibrating_detail=str(info["calibrating_detail"]),
             dt_s=dt_s,
         )
+        spec_snap = info.get("spectrogram")
+        if spec_snap is not None:
+            self.spectrogram_widget.set_spectrogram(spec_snap)
         self.alpha_hud.update_state(
             po7_uv2=info["po7_uv2"],
             oz_uv2=info["oz_uv2"],
@@ -967,6 +1515,7 @@ class DoodleJumpWorkspace(QWidget):
         try:
             self._unbind_host_replay()
             self._replay_mode = self._replay_playing = False
+            self._replay_archive_path = None
             self._replay_session = self._archive_timeline = self._last_seek_t_rel_s = None
             self._replay_states, self._replay_index, self._replay_time_s = [], 0, 0.0
             if self._deterministic_render_mode:
@@ -981,6 +1530,14 @@ class DoodleJumpWorkspace(QWidget):
                 cur_status = self._last_status
                 buf_fill, win_samples, bt_resets = self.tracker.buffer_fill, self.tracker.win_samples, self.tracker.dropout_resets
                 val1_pct = self._current_val1_pct()
+                live_spec = (
+                    self.spectrogram_buf.frozen_trial
+                    or self.spectrogram_buf.compute_live_snapshot(force=True)
+                )
+                trial_running = (
+                    self.engine.trial_mode in VALID_TRIAL_CONDITIONS
+                    and self.engine.state in ("playing", "paused", "artifact_pause")
+                )
 
             for combo, val in ((self.alpha_hud.mode_combo, live_ch), (self.guard_combo, live_g), (self.sensitivity_combo, live_s)):
                 idx_c = combo.findData(val)
@@ -994,11 +1551,17 @@ class DoodleJumpWorkspace(QWidget):
             if not self._standalone_replay_only:
                 for w in (
                     self.calibrate_button, self.start_button, self.start_record_button,
+                    self.without_aid_button, self.with_aid_button,
+                    self.participant_combo, self.next_participant_button,
                     self.alpha_hud.mode_combo, self.guard_combo, self.sensitivity_combo,
-                    self.tilt_checkbox, self.set_neutral_button,
+                    self.tilt_checkbox, self.set_neutral_button, self.clear_runs_button,
                 ):
                     w.setEnabled(True)
+                self.stop_trial_button.setEnabled(trial_running)
+            self._sync_record_button_ui()
+            self._refresh_runs_ui()
             self.canvas.set_snapshot(snap, calibrating_progress=None, dt_s=0.0)
+            self.spectrogram_widget.set_spectrogram(live_spec)
             self.alpha_hud.update_state(
                 po7_uv2=snap.get("po7_uv2"), oz_uv2=snap.get("oz_uv2"), po8_uv2=snap.get("po8_uv2"),
                 baseline_uv2=float(snap["baseline_uv2"]), target_uv2=float(snap["target_uv2"]),
@@ -1044,11 +1607,21 @@ class DoodleJumpWorkspace(QWidget):
         if not self._replay_mode or not self._replay_states:
             return
         self._replay_index = max(0, min(len(self._replay_states) - 1, int(idx)))
+        target_sample_idx: Optional[int] = None
         if self._archive_timeline is not None:
             st = self._replay_states[self._replay_index]
             t_mono = float(st.get("mono_s", self._archive_timeline.start_mono_s))
             self._replay_time_s = max(0.0, t_mono - self._archive_timeline.start_mono_s)
+            target_sample_idx = self._archive_timeline.sample_index_at(t_mono)
         self._render_replay_frame(self._replay_index)
+        if (
+            self._host_replay.bound
+            and not self._syncing_from_host_replay
+            and target_sample_idx is not None
+            and self._host_replay.importer is not None
+            and callable(getattr(self._host_replay.importer, "seek_to_sample", None))
+        ):
+            self._host_replay.importer.seek_to_sample(target_sample_idx, emit_signal=False)
 
     def _render_replay_frame(self, idx: int) -> None:
         if not self._replay_states:
@@ -1076,37 +1649,21 @@ class DoodleJumpWorkspace(QWidget):
 
     # --- 60 Hz UI Tick ---
 
-    def _on_tick(self) -> None:
-        if self._deterministic_render_mode:
-            return
-        now = time.monotonic()
-        dt_s = max(0.0, min(0.05, now - self._last_tick_mono_s))
-        self._last_tick_mono_s = now
-
-        if self._replay_mode:
-            # Discard queued raw frames without feeding tracker/guard so host .gteg replay never double-feeds
-            self._clear_raw_queue()
-            if self._host_replay.bound:
-                return
-            if self._replay_playing and self._archive_timeline is not None:
-                dur = float(self._archive_timeline.duration_s)
-                if dur > 0.0:
-                    self._replay_time_s += dt_s
-                    if self._replay_time_s > dur:
-                        self._replay_time_s %= dur
-                        self.canvas.reset_visual_effects()
-                    self._seek_and_sync_replay_ui(self._replay_time_s)
-            return
-
+    def step_simulation(self, dt_s: float, *, mono_s: Optional[float] = None) -> None:
+        """Advance live DSP, physics, pulse-train spectrogram, and run recorder by ``dt_s``."""
+        now = float(mono_s) if mono_s is not None and math.isfinite(float(mono_s)) else time.monotonic()
+        dt_clamped = max(0.0, min(0.05, float(dt_s)))
         rec_busy = self._is_host_recording_busy()
         if self.replay_button.isEnabled() == rec_busy:
             self.replay_button.setEnabled(not rec_busy)
+        self._sync_record_button_ui()
 
         if not self._first_frame_notified and self._valid_rx_frame_count > 0:
             self._first_frame_notified = True
             if self._on_first_frame_cb is not None:
                 self._on_first_frame_cb()
 
+        completed_run: Optional[DoodleRunRecord] = None
         with self._dsp_lock:
             _new_estimates, last_status = self.drain_raw_queue(update_engine=True)
             cal_ready = list(self._pending_cal_estimates)
@@ -1127,6 +1684,8 @@ class DoodleJumpWorkspace(QWidget):
                 )
             if last_status is not None:
                 self._last_status = last_status
+                if not last_status.signal_ok:
+                    self.spectrogram_buf.mark_gap()
             cur_status = self._last_status
             buf_fill = self.tracker.buffer_fill_for_mode(self.engine.channel_mode)
             win_samples = self.tracker.win_samples
@@ -1178,17 +1737,43 @@ class DoodleJumpWorkspace(QWidget):
                 self.tape.record_events(sig_events)
 
             step_events = self.engine.step(
-                dt_s, key_steer=self.canvas.key_steer, use_tilt=self.tilt_checkbox.isChecked(),
+                dt_clamped, key_steer=self.canvas.key_steer, use_tilt=self.tilt_checkbox.isChecked(),
                 mono_s=now, recorded_sample_index=self._latest_rec_sample_idx,
             )
             self.tape.record_events(step_events)
+            if any((ev.get("phase") or ev.get("event")) == "AID_TRIAL_COMPLETE" for ev in step_events):
+                completed_run = self._handle_completed_aid_trial_locked(now)
             cal_active_empty = self.calibrator.active and self.calibrator.collected_count == 0
             snap = self.engine.snapshot(now, recorded_sample_index=self._latest_rec_sample_idx)
             self.tape.record_game_state(snap)
             guard_mode_now = self.guard.guard_mode
 
+            frozen_spec = self.spectrogram_buf.frozen_trial
+            if frozen_spec is not None and self.engine.state != "playing":
+                spec_snap = frozen_spec
+            else:
+                is_aid = self.engine.trial_mode in VALID_TRIAL_CONDITIONS
+                spec_snap = self.spectrogram_buf.compute_live_snapshot(
+                    boost_intervals=self.engine.trial_boost_intervals if is_aid else (),
+                    elapsed_trial_s=self.engine.trial_elapsed_s if is_aid else None,
+                )
+
         if cal_finished_res is not None:
             self._finish_calibration(cal_finished_res, now)
+        if completed_run is not None:
+            self.stop_trial_button.setEnabled(False)
+            self._refresh_runs_ui()
+            self.status_note.setText(
+                f"Recorded Run #{completed_run.run_index}: {completed_run.participant_id} · "
+                f"{completed_run.display_tag} · {completed_run.distance_m:,.0f} m "
+                f"({completed_run.in_zone_pct:.0f}% in ring)"
+            )
+            self.log_debug_event(
+                "AID_TRIAL_COMPLETE",
+                f"run_index={completed_run.run_index} participant={completed_run.participant_id} "
+                f"button=\"{completed_run.button_label}\" attempt={completed_run.condition_attempt} "
+                f"distance_m={completed_run.distance_m:.1f}",
+            )
         if last_status is not None:
             for ev in sig_events:
                 ev_name = str(ev.get("phase") or ev.get("event") or "")
@@ -1205,8 +1790,9 @@ class DoodleJumpWorkspace(QWidget):
 
         self.canvas.set_snapshot(
             snap, calibrating_progress=cal_progress, calibrating_remaining_s=cal_rem,
-            calibrating_detail=cal_detail, dt_s=dt_s,
+            calibrating_detail=cal_detail, dt_s=dt_clamped,
         )
+        self.spectrogram_widget.set_spectrogram(spec_snap)
         self.alpha_hud.update_state(
             po7_uv2=snap.get("po7_uv2"), oz_uv2=snap.get("oz_uv2"), po8_uv2=snap.get("po8_uv2"),
             baseline_uv2=float(snap["baseline_uv2"]), target_uv2=float(snap["target_uv2"]),
@@ -1226,6 +1812,30 @@ class DoodleJumpWorkspace(QWidget):
             ):
                 self._telemetry_initial_logged = True
                 self.write_telemetry_snapshot(now)
+
+    def _on_tick(self) -> None:
+        if self._deterministic_render_mode:
+            return
+        now = time.monotonic()
+        dt_s = max(0.0, min(0.05, now - self._last_tick_mono_s))
+        self._last_tick_mono_s = now
+
+        if self._replay_mode:
+            # Discard queued raw frames without feeding tracker/guard so host .gteg replay never double-feeds
+            self._clear_raw_queue()
+            if self._host_replay.bound:
+                return
+            if self._replay_playing and self._archive_timeline is not None:
+                dur = float(self._archive_timeline.duration_s)
+                if dur > 0.0:
+                    self._replay_time_s += dt_s
+                    if self._replay_time_s > dur:
+                        self._replay_time_s %= dur
+                        self.canvas.reset_visual_effects()
+                    self._seek_and_sync_replay_ui(self._replay_time_s)
+            return
+
+        self.step_simulation(dt_s, mono_s=now)
 
 
 __all__ = ["DoodleJumpWorkspace"]

@@ -88,7 +88,7 @@ for mod in ("PySide6", "eeg_plugin_sdk", "scipy", "numpy", "nf_doodle_engine"):
     assert not hits, f"eeg_plugin_catalog imported forbidden {mod}: {hits[:5]}"
 
 import eeg_plugin_host
-for mod in ("eeg_plugin_sdk", "scipy", "nf_doodle_engine", "plugins.doodle_jump", "plugins.alpha_bar_trainer"):
+for mod in ("eeg_plugin_sdk", "scipy", "nf_doodle_engine", "plugins.doodle_jump", "plugins.alpha_bar_trainer", "plugins.alpha_ring_runner"):
     hits = [m for m in sys.modules if m == mod or m.startswith(mod + ".")]
     assert not hits, f"eeg_plugin_host imported forbidden {mod}: {hits[:5]}"
 
@@ -463,13 +463,13 @@ class PluginHostRuntimeTest(unittest.TestCase):
         import eeg_plugin_sdk
 
         sdk_catalog = eeg_plugin_sdk.discover_plugin_catalog(base_dir=WORKSPACE_DIR, env_dirs="")
-        sdk_calm = next(m for m in sdk_catalog if m.id == "alpha_calm_trainer")
-        self.assertIsNot(type(sdk_calm), eeg_plugin_host.PluginMetadata)
+        sdk_doodle = next(m for m in sdk_catalog if m.id == "doodle_jump")
+        self.assertIsNot(type(sdk_doodle), eeg_plugin_host.PluginMetadata)
 
-        plug = self.host.open_plugin(sdk_calm, activate=True)
+        plug = self.host.open_plugin(sdk_doodle, activate=True)
         self.assertTrue(plug.mounted)
         self.assertIs(self.viewer.pages.currentWidget(), plug.widget)
-        self.assertTrue(self.host.unload_plugin(sdk_calm))
+        self.assertTrue(self.host.unload_plugin(sdk_doodle))
         self.assertFalse(plug.mounted)
         # Ensure host PluginMetadata class identity was never mutated
         self.assertIs(eeg_plugin_host.PluginMetadata, eeg_plugin_catalog.PluginMetadata)
@@ -563,11 +563,11 @@ class PluginHostRuntimeTest(unittest.TestCase):
         self.assertIsNone(broken2_widget.parentWidget())
 
     def test_submenu_qaction_no_leak_provider_errors_cycle_guard_and_dedup(self) -> None:
-        # 1. Repeated open/unload cycles of alpha_calm_trainer must leak 0 QActions and 0 plugin instances
+        # 1. Repeated open/unload cycles of doodle_jump must leak 0 QActions and 0 plugin instances
         baseline_actions = len(self.window.findChildren(QAction))
         refs: list[weakref.ref] = []
         for _ in range(5):
-            plug = self.host.open_plugin("alpha_calm_trainer", activate=True)
+            plug = self.host.open_plugin("doodle_jump", activate=True)
             refs.append(weakref.ref(plug))
             self.assertTrue(self.host.unload_plugin(plug))
             del plug
@@ -703,7 +703,7 @@ class PluginHostRuntimeTest(unittest.TestCase):
             for sc, titles in shortcut_map.items():
                 self.assertEqual(len(titles), 1, f"Ambiguous shortcut {sc}: {titles}")
             p2_act = self.host._catalog_actions["ext_plug_2"]
-            self.assertEqual(p2_act.shortcut().toString(), "Ctrl+6")
+            self.assertEqual(p2_act.shortcut().toString(), "Ctrl+4")
 
             # C. Unload deleted catalog plugin -> dead action removed (no ghost left in Plugins menu)
             self.assertTrue(self.host.unload_plugin("ext_plug"))
@@ -714,7 +714,7 @@ class PluginHostRuntimeTest(unittest.TestCase):
             p2 = self.host.open_plugin("ext_plug_2", activate=True)
             entry2 = self.host._find_entry(p2)
             assert entry2 is not None
-            self.assertIn(QKeySequence("Ctrl+6").toString(QKeySequence.SequenceFormat.NativeText), entry2.segment_button.toolTip())
+            self.assertIn(QKeySequence("Ctrl+4").toString(QKeySequence.SequenceFormat.NativeText), entry2.segment_button.toolTip())
 
             # Now Ctrl+5 is free again -> reload_catalog promotes ext_plug_2 to Ctrl+5 and updates tooltip!
             self.host.reload_catalog()
@@ -744,15 +744,15 @@ class PluginHostRuntimeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             # 1. CWD shadowing: unrelated directory matching catalog ID in CWD must NOT break open_plugin
-            shadow = tmp / "alpha_calm_trainer"
+            shadow = tmp / "doodle_jump"
             shadow.mkdir()
             orig_cwd = os.getcwd()
             try:
                 os.chdir(tmp)
-                calm = self.host.open_plugin("alpha_calm_trainer", activate=True)
-                self.assertTrue(calm.mounted)
-                self.assertEqual(calm.plugin_id, "alpha_calm_trainer")
-                self.host.unload_plugin(calm)
+                doodle = self.host.open_plugin("doodle_jump", activate=True)
+                self.assertTrue(doodle.mounted)
+                self.assertEqual(doodle.plugin_id, "doodle_jump")
+                self.host.unload_plugin(doodle)
             finally:
                 os.chdir(orig_cwd)
 
@@ -1460,17 +1460,17 @@ class ViewEegRestartAndTeardownTest(unittest.TestCase):
                     "--amplitude", "75",
                     "--all-sensors",
                     "--plugin-dir", str(startup_dir),
-                    "--plugin", "alpha_calm_trainer",
+                    "--plugin", "doodle_jump",
                 ]
             )
             app, _pipeline = view_eeg.build_pipeline(args)
             viewer = app.viewer
             host = viewer.plugin_host
             try:
-                # Add runtime plugin dir, mount runtime plugin, and explicitly unload alpha_calm_trainer!
+                # Add runtime plugin dir, mount runtime plugin, and explicitly unload doodle_jump!
                 host.add_plugin_dirs([runtime_dir])
                 host.open_plugin("runtime_ext", activate=True)
-                self.assertTrue(host.unload_plugin("alpha_calm_trainer"))
+                self.assertTrue(host.unload_plugin("doodle_jump"))
 
                 hw_args = view_eeg.parse_args(
                     [
@@ -1486,8 +1486,8 @@ class ViewEegRestartAndTeardownTest(unittest.TestCase):
                         "--amplitude", "75",
                         "--all-sensors",
                         "--plugin-dir", str(startup_dir),
-                        "--plugin", "alpha_calm_trainer",
-                        "--open-plugin", "alpha_calm_trainer",
+                        "--plugin", "doodle_jump",
+                        "--open-plugin", "doodle_jump",
                     ]
                 )
                 sim_argv = view_eeg._build_simulation_restart_argv(
@@ -1509,7 +1509,7 @@ class ViewEegRestartAndTeardownTest(unittest.TestCase):
                 self.assertEqual(reparsed.amplitude, 75.0)
                 self.assertTrue(reparsed.all_sensors)
 
-                # Both startup_dir and runtime_dir present; unloaded alpha_calm_trainer NOT resurrected!
+                # Both startup_dir and runtime_dir present; unloaded doodle_jump NOT resurrected!
                 resolved_dirs = {Path(d).resolve() for d in reparsed.plugin_dir}
                 self.assertIn(startup_dir.resolve(), resolved_dirs)
                 self.assertIn(runtime_dir.resolve(), resolved_dirs)
@@ -1527,7 +1527,7 @@ class ViewEegRestartAndTeardownTest(unittest.TestCase):
                 # When viewer is None -> falls back cleanly to args.plugin / args.open_plugin
                 fallback_argv = view_eeg._build_simulation_restart_argv(["view_eeg.py"], hw_args, None)
                 reparsed_fb = view_eeg.parse_args(fallback_argv[1:])
-                self.assertEqual(reparsed_fb.open_plugin, "alpha_calm_trainer")
+                self.assertEqual(reparsed_fb.open_plugin, "doodle_jump")
             finally:
                 host.unmount_all()
                 viewer.timer.stop()
@@ -1683,10 +1683,10 @@ class ViewEegRestartAndTeardownTest(unittest.TestCase):
 
                 # F17: External plugin file whose id collides with a built-in catalog id preserves its path spec
                 colliding_py = _write_simple_plugin_py(
-                    tmp / "custom_calm_fork.py",
-                    plugin_id="alpha_calm_trainer",
-                    name="Custom Calm Fork",
-                    seg="ForkCalm",
+                    tmp / "custom_doodle_fork.py",
+                    plugin_id="doodle_jump",
+                    name="Custom Doodle Fork",
+                    seg="ForkDood",
                 )
                 fork_plug = host.load_plugin_file(colliding_py, activate=True)
                 self.assertEqual(host.active_plugin_spec(), str(colliding_py.resolve()))
@@ -1787,7 +1787,7 @@ class ViewEegRestartAndTeardownTest(unittest.TestCase):
                 build_windows.stage_payload(protected_win, exe_path=None)
             self.assertTrue(marker.is_file())
 
-            # F24: Windows stage-only payload includes all 11 documentation preview PNGs and passes audit
+            # F24: Windows stage-only payload includes all 9 documentation preview PNGs and passes audit
             clean_stage = tmp / "gtec-Unicorn-Studio"
             build_windows.stage_payload(clean_stage, exe_path=None)
             self.assertTrue((clean_stage / "docs" / "previews" / "raw-traces-window-dark.png").is_file())
