@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This project's own source code is licensed under the MIT License (see [LICENSE](LICENSE)). It interoperates with or incorporates notices from the following third-party components:
+This project's own source code is licensed under the MIT License (see [LICENSE](../LICENSE)). It interoperates with or incorporates notices from the following third-party components:
 
 ## 1. g.tec g.Pype SDK and Unicorn Hybrid Black Driver (Not Redistributed)
 

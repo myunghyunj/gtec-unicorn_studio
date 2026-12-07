@@ -60,7 +60,7 @@ PLUGIN_MANIFEST: dict[str, Any] = {
     "segment_label": "Doodle",
     "shortcut": "Ctrl+3",
     "order": 10,
-    "version": "1.0.0",
+    "version": "1.2.0",
     "description": (
         "Posterior 8–12 Hz alpha neurofeedback game with 20 s personal calibration "
         "and synchronized .gteg archiving."
@@ -91,6 +91,7 @@ class DoodleJumpPlugin:
         self._plugins_menu_created = self._pages_signal_connected = self._mounted = False
         self._plugin_menu_actions: list[QAction] = []
         self._custom_menu_actions: list[QAction] = []
+        self._fold_panels_action: Optional[QAction] = None
         self._segment_button = self._footer_button = None
         self._loaded_external_plugins: list[Any] = []
 
@@ -146,7 +147,7 @@ class DoodleJumpPlugin:
         return self._debug_log_path
 
     def plugin_menu_actions(self, window: Optional[QWidget] = None) -> list[QAction]:
-        """Return custom plugin `QAction`s for `PluginHost` submenu (`Pop Out`, `Load Replay`)."""
+        """Return custom plugin `QAction`s for `PluginHost` submenu (`Pop Out`, `Load Replay`, `Fold Side Panels`)."""
         if self._custom_menu_actions:
             return list(self._custom_menu_actions)
         parent = window or getattr(self.viewer, "window_handle", None) or self.workspace
@@ -158,8 +159,28 @@ class DoodleJumpPlugin:
         replay_act = QAction("Load Replay (.gteg)…", parent)
         replay_act.triggered.connect(lambda _checked=False: self._open_replay_from_menu())
 
-        self._custom_menu_actions = [pop_act, replay_act]
+        fold_act = QAction("Fold Side Panels", parent)
+        fold_act.setCheckable(True)
+        fold_act.setChecked(bool(self.workspace is not None and self.workspace.side_panels_folded))
+        fold_act.triggered.connect(lambda checked=False: self.set_side_panels_folded(bool(checked)))
+        self._fold_panels_action = fold_act
+
+        self._custom_menu_actions = [pop_act, replay_act, fold_act]
         return list(self._custom_menu_actions)
+
+    def _on_workspace_fold_changed(self, folded: bool) -> None:
+        if self._fold_panels_action is not None:
+            with QSignalBlocker(self._fold_panels_action):
+                self._fold_panels_action.setChecked(bool(folded))
+
+    def set_side_panels_folded(self, folded: bool) -> None:
+        if self.workspace is not None:
+            self.workspace.set_side_panels_folded(bool(folded))
+
+    def toggle_side_panels(self) -> bool:
+        if self.workspace is None:
+            return False
+        return self.workspace.toggle_side_panels()
 
     def menu_actions(self, window: Optional[QWidget] = None) -> list[QAction]:
         return self.plugin_menu_actions(window)
@@ -205,6 +226,7 @@ class DoodleJumpPlugin:
         self._auto_record_triggered = False
         self._active_tape_session_id = None
         self._custom_menu_actions = []
+        self._fold_panels_action = None
         self.workspace = DoodleJumpWorkspace(
             on_start_record=self._trigger_viewer_record,
             is_recording_active=lambda: bool(
@@ -219,6 +241,9 @@ class DoodleJumpPlugin:
             frame_size=self._frame_size,
             debug_log_path=self._debug_log_path,
         )
+        self.workspace._viewer = viewer
+        self.workspace.parent_plugin = self
+        self.workspace.sidePanelsFoldedChanged.connect(self._on_workspace_fold_changed)
         self._mounted = True
 
         # 1. Raw 17-ch frame tap
@@ -314,8 +339,8 @@ class DoodleJumpPlugin:
             viewer.apply_appearance = _wrapped_apply_appearance  # type: ignore[method-assign]
 
         has_native_host = self._used_native_register_plugin and getattr(viewer, "plugin_host", None) is not None
+        pages = getattr(viewer, "pages", None)
         if not has_native_host:
-            pages = getattr(viewer, "pages", None)
             if pages is not None and pages.indexOf(self.workspace) < 0:
                 pages.addWidget(self.workspace)
 
@@ -335,6 +360,12 @@ class DoodleJumpPlugin:
                     self._footer_button = btn
 
             self._sync_segment_button()
+        elif pages is not None and hasattr(pages, "currentChanged") and not self._pages_signal_connected:
+            try:
+                pages.currentChanged.connect(self._on_viewer_page_changed)
+                self._pages_signal_connected = True
+            except Exception:  # noqa: BLE001
+                self._pages_signal_connected = False
 
         # Late mount while host recording is already active: immediately attach session tape
         if recorder is not None and bool(getattr(recorder, "recording", False)):
@@ -392,6 +423,8 @@ class DoodleJumpPlugin:
 
     def _on_viewer_page_changed(self, _index: int = 0) -> None:
         self._sync_segment_button()
+        if self.workspace is not None:
+            self.workspace.on_host_page_changed()
 
     def _sync_segment_button(self) -> None:
         btn = self._segment_button
@@ -473,13 +506,15 @@ class DoodleJumpPlugin:
         elif self._menu_action.shortcut().isEmpty() and not open_act.shortcut().isEmpty():
             self._menu_action = open_act
 
-        pop_act, replay_act = self.plugin_menu_actions(window)
+        pop_act, replay_act, fold_act = self.plugin_menu_actions(window)
         if _find_action("pop out", "dock doodle") is None:
             if pop_act.shortcut().isEmpty() and not self._menu_has_shortcut(window, "Ctrl+Shift+3"):
                 pop_act.setShortcut("Ctrl+Shift+3")
             _insert_action(pop_act)
         if _find_action("load replay", ".gteg") is None:
             _insert_action(replay_act)
+        if _find_action("fold side panels") is None:
+            _insert_action(fold_act)
 
         if load_plugin_existing is None:
             if menu.actions() and not menu.actions()[-1].isSeparator():
@@ -851,6 +886,7 @@ class DoodleJumpPlugin:
                         pass
             self._sync_appearance()
             self._sync_segment_button()
+            self.workspace._sync_host_inspector_fold_state()
 
         self.workspace.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
 
@@ -1082,6 +1118,8 @@ class DoodleJumpPlugin:
         """Cleanly detach plugin, restore wrapped methods, and close any pop-out window."""
         if not self._mounted:
             return
+        if self.workspace is not None:
+            self.workspace.restore_host_inspector_if_needed()
         while self._loaded_external_plugins:
             ext = self._loaded_external_plugins.pop()
             if callable(getattr(ext, "unmount", None)):
@@ -1195,6 +1233,7 @@ class DoodleJumpPlugin:
                     pass
             self._plugin_menu_actions.clear()
             self._custom_menu_actions.clear()
+            self._fold_panels_action = None
             self._plugins_menu = self._menu_action = None
             self._plugins_menu_created = False
             for btn_attr in ("_segment_button", "_footer_button"):

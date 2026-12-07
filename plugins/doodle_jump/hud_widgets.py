@@ -183,6 +183,25 @@ QWidget#doodleWorkspace QFrame#nfCanvasHud QLabel {{
 QWidget#doodleWorkspace QFrame#nfCanvasHud QLabel[role="secondary"] {{
     color: #CBD5E1;
 }}
+QWidget#doodleWorkspace QFrame#nfCanvasHud QPushButton#nfHudFoldBtn {{
+    background: rgba(30, 41, 59, 210);
+    border: 1px solid rgba(148, 163, 184, 110);
+    border-radius: 9px;
+    color: #F8FAFC;
+    padding: 3px 9px;
+    font-weight: 600;
+}}
+QWidget#doodleWorkspace QFrame#nfCanvasHud QPushButton#nfHudFoldBtn:hover {{
+    background: rgba(51, 65, 85, 235);
+    border: 1px solid rgba(226, 232, 240, 160);
+}}
+QWidget#doodleWorkspace QFrame#nfCanvasHud QPushButton#nfHudFoldBtn:pressed {{
+    background: rgba(15, 23, 42, 240);
+}}
+QWidget#doodleWorkspace QPushButton#nfSidebarFoldBtn {{
+    padding: 1px 6px;
+    font-weight: 700;
+}}
 QWidget#doodleWorkspace QCheckBox {{
     color: {label};
     spacing: 6px;
@@ -379,6 +398,7 @@ class PosteriorAlphaHud(_DockedGlassSurface):
     """Mini posterior 10 Hz alpha HUD strip (`PO7`, `Oz`, `PO8`) with mode selector."""
 
     channelModeChanged = Signal(str)
+    foldRequested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent, radius=14)
@@ -400,6 +420,16 @@ class PosteriorAlphaHud(_DockedGlassSurface):
         self.signal_pill.setObjectName("nfSignalPill")
         self.signal_pill.setFont(ui_font(10, QFont.Weight.Bold))
         header.addWidget(self.signal_pill)
+
+        self.fold_button = QPushButton("▸")
+        self.fold_button.setObjectName("nfSidebarFoldBtn")
+        self.fold_button.setFont(ui_font(11, QFont.Weight.Bold))
+        self.fold_button.setFixedSize(26, 22)
+        self.fold_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.fold_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fold_button.setToolTip("Fold side columns to maximize game view")
+        self.fold_button.clicked.connect(lambda _checked=False: self.foldRequested.emit())
+        header.addWidget(self.fold_button)
         layout.addLayout(header)
 
         mode_row = QHBoxLayout()

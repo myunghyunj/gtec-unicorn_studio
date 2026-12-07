@@ -5,7 +5,7 @@
   "segment_label": "Doodle",
   "shortcut": "Ctrl+3",
   "order": 10,
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Posterior 8–12 Hz alpha neurofeedback game with 20 s personal calibration and synchronized .gteg archiving.",
   "entrypoint": "plugin:create_plugin"
 }

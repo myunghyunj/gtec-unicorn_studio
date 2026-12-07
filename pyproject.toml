@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "unicorn-eeg-viewer"
-version = "1.0.0"
+version = "1.2.0"
 description = "Cross-platform macOS & Windows 250 Hz EEG viewer, .gteg v1.0 recorder, and extensible neurofeedback/BCI plugin SDK for the g.tec Unicorn Hybrid Black."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -52,7 +52,7 @@ unicorn-hardware-check = "unicorn_hardware_check:main"
 
 [tool.setuptools]
 include-package-data = false
-packages = ["plugins", "plugins.doodle_jump"]
+packages = ["plugins", "plugins.doodle_jump", "plugins.alpha_ring_runner"]
 py-modules = [
     "analyze_unicorn_check",
     "eeg_band_guide",
@@ -95,6 +95,7 @@ plugins = "plugins"
 
 [tool.setuptools.package-data]
 "plugins.doodle_jump" = ["plugin.json"]
+"plugins.alpha_ring_runner" = ["plugin.json"]
 
 [tool.ruff]
 line-length = 108

@@ -35,7 +35,7 @@ else:
 if str(WORKSPACE_DIR) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_DIR))
 
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSlider, QVBoxLayout, QWidget
 
@@ -44,6 +44,7 @@ from eeg_nf_dsp import (
     CALIBRATION_DURATION_S, DEFAULT_BASELINE_UV2, VALID_GUARD_MODES, AlphaEstimate,
     ArtifactAndTiltGuard, ArtifactStatus, BaselineCalibrator, CalibrationResult, PosteriorAlphaTracker,
 )
+from eeg_plugin_sdk import release_host_inspector_fold, sync_host_inspector_fold
 from eeg_typography import apply_viewer_font, mono_font, ui_font
 from gteg_format import GtegSession, read_gteg
 
@@ -57,6 +58,8 @@ else:
 
 class DoodleJumpWorkspace(QWidget):
     """Complete Doodle Jump Neurofeedback workspace (canvas + alpha HUD + controls + replay)."""
+
+    sidePanelsFoldedChanged = Signal(bool)
 
     def __init__(
         self, *, on_start_record: Optional[Callable[[], None]] = None,
@@ -92,6 +95,7 @@ class DoodleJumpWorkspace(QWidget):
         )
         self._is_popped_out: bool = False
         self._standalone_replay_only: bool = False
+        self._side_panels_folded: bool = False
 
         # Re-entrant DSP lock & bounded queue (~20 s span even at --frame-size 1)
         self._dsp_lock = threading.RLock()
@@ -174,6 +178,10 @@ class DoodleJumpWorkspace(QWidget):
     @property
     def is_popped_out(self) -> bool:
         return self._is_popped_out
+
+    @property
+    def side_panels_folded(self) -> bool:
+        return self._side_panels_folded
 
     @property
     def light(self) -> bool:
@@ -259,20 +267,25 @@ class DoodleJumpWorkspace(QWidget):
         self.canvas = DoodleJumpCanvas()
         self.canvas.startOrRestartRequested.connect(self.start_round)
         self.canvas.pauseToggleRequested.connect(self.toggle_pause)
+        self.canvas.foldPanelsRequested.connect(self.toggle_side_panels)
         left_col.addWidget(self.canvas, 1)
         left_col.addWidget(populate_replay_bar(self))
         root.addLayout(left_col, 1)
 
-        right_col = QVBoxLayout()
+        self.side_panel = QWidget()
+        self.side_panel.setObjectName("doodleSidePanel")
+        self.side_panel.setFixedWidth(284)
+        right_col = QVBoxLayout(self.side_panel)
         right_col.setContentsMargins(0, 0, 0, 0)
         right_col.setSpacing(8)
         self.alpha_hud = PosteriorAlphaHud()
         self.alpha_hud.setFixedWidth(284)
         self.alpha_hud.channelModeChanged.connect(self.set_channel_mode)
+        self.alpha_hud.foldRequested.connect(self.toggle_side_panels)
         right_col.addWidget(self.alpha_hud)
         right_col.addWidget(populate_controls_card(self))
         right_col.addStretch(1)
-        root.addLayout(right_col)
+        root.addWidget(self.side_panel)
 
     # --- Theme & Appearance ---
 
@@ -315,6 +328,43 @@ class DoodleJumpWorkspace(QWidget):
     def set_popout_state(self, popped_out: bool) -> None:
         self._is_popped_out = bool(popped_out)
         self.popout_button.setText("Dock In Viewer" if self._is_popped_out else "Pop Out")
+        self._sync_host_inspector_fold_state()
+
+    def restore_host_inspector_if_needed(self) -> None:
+        """Release Doodle's fold lease and restore the host `ViewerWindow` inspector if folded."""
+        release_host_inspector_fold(self._resolve_host_viewer(), self)
+
+    def _sync_host_inspector_fold_state(self) -> None:
+        """Synchronize Doodle's fold state with the shared host `ViewerWindow` inspector lease."""
+        sync_host_inspector_fold(
+            self._resolve_host_viewer(),
+            self,
+            folded=bool(self._side_panels_folded and not self._is_popped_out),
+        )
+
+    def on_host_page_changed(self) -> None:
+        """Reconcile host inspector visibility whenever `ViewerWindow.pages` switches tabs."""
+        self._sync_host_inspector_fold_state()
+
+    def set_side_panels_folded(self, folded: bool, *, sync_host_inspector: bool = True) -> None:
+        """Fold (`True`) or unfold (`False`) Doodle's right sidebar and the host inspector column."""
+        target = bool(folded)
+        changed = target != self._side_panels_folded
+        self._side_panels_folded = target
+        self.side_panel.setVisible(not target)
+        self.canvas.set_side_panels_folded(target)
+        if sync_host_inspector:
+            self._sync_host_inspector_fold_state()
+        if changed:
+            self.sidePanelsFoldedChanged.emit(target)
+            self.log_debug_event("SIDE_PANELS_FOLD", f"folded={target}")
+        if self.isVisible():
+            self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def toggle_side_panels(self) -> bool:
+        """Toggle both right-hand columns (Doodle sidebar + host inspector) and keep canvas focus."""
+        self.set_side_panels_folded(not self._side_panels_folded)
+        return self._side_panels_folded
 
     # --- Acquisition-Thread Non-Blocking Queue Entry ---
 

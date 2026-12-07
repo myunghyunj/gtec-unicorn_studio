@@ -32,7 +32,7 @@ jobs:
           .venv/bin/python scripts/check_release_version.py
           uv build --wheel --out-dir "$RUNNER_TEMP/wheels"
           uv pip install --python .venv/bin/python --no-deps "$RUNNER_TEMP"/wheels/*.whl
-          .venv/bin/python -I -c "import view_eeg; from plugins.doodle_jump import plugin, workspace; from importlib.metadata import version; from eeg_updates import installed_version; assert installed_version() == version('unicorn-eeg-viewer')"
+          .venv/bin/python -I -c "import view_eeg; from plugins.doodle_jump import plugin, workspace; from plugins.alpha_ring_runner import engine, experiment_store, spectrogram_buffer; from importlib.metadata import version; from eeg_updates import installed_version; assert installed_version() == version('unicorn-eeg-viewer')"
           .venv/bin/unicorn-viewer --help
 
       - name: Verify ffmpeg and ffprobe for deterministic .mp4 replay tests
@@ -72,9 +72,9 @@ jobs:
           assert "PySide6" not in sys.modules and "scipy" not in sys.modules
           catalog = eeg_plugin_catalog.discover_plugin_catalog()
           ids = [m.id for m in catalog]
-          assert "doodle_jump" in ids and "alpha_calm_trainer" in ids, ids
+          assert "doodle_jump" in ids and "alpha_calm_trainer" in ids and "alpha_ring_runner" in ids, ids
           import view_eeg
-          args = view_eeg.parse_args(["--simulate", "--plugin", "alpha_calm_trainer"])
+          args = view_eeg.parse_args(["--simulate", "--plugin", "alpha_calm_trainer", "--open-plugin", "alpha_ring_runner"])
           app, pipeline = view_eeg.build_pipeline(args)
           app.viewer.timer.stop()
           app.viewer.plugin_host.unmount_all()

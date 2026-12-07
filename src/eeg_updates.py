@@ -60,6 +60,11 @@ _ASSET = re.compile(
 _DEFAULT_URLOPEN = urllib.request.urlopen
 
 BUNDLED_RELEASE_NOTES: dict[str, str] = {
+    "1.2.0": """
+- **Alpha Ring Runner Neurofeedback Task**: Active concentric 8–12 Hz alpha intensity modulation (`[R_in, R_out]` teal target ring with overshoot decay), dual-anchor 20 s personal calibration, paired 1-minute `Without Aid` vs. `With Aid` multi-participant distance comparison, CSV/JSON/`.gteg` export, and live `2–25 Hz` STFT alpha pulse-train spectrogram.
+- **Click-to-Fold Game Columns**: Click `Panels ▸` / `◂ Panels` in Doodle Jump or Alpha Ring Runner (or via the `Plugins` submenu) to fold both the plugin sidebar and the host viewer inspector during gameplay while keeping keyboard focus on the canvas.
+- **Relocatable macOS App & Release Verification**: Standalone `Unicorn-Viewer.app` drags directly from `.dmg` to `/Applications` with self-healing per-user Python setup, release tag/asset preflight checks, and isolated macOS/Windows distribution smoke tests.
+""".strip(),
     "1.0.0": """
 - **250 Hz Live & Replay Workspace**: Native macOS and Windows 8-channel EEG montage, raw trace canvas, electrode FFT/STFT detail windows, and 6-axis head-motion inspector.
 - **Deterministic .gteg v1.0 Archives**: Lossless 250 Hz EEG, telemetry, and event recording with gap-safe CSV export, live disk-health status, and multi-take MP4 capture.

@@ -8,7 +8,7 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 
 *(Screenshots show macOS Dark and Light modes; Windows uses the same Qt layout with native `Segoe UI`.)*
 
-- **Views & plugins:** Switch between **Map**, **Traces**, **Posterior** (`PO7`, `Oz`, `PO8`), and mounted plugins (**Doodle** `⌘3`, **Calm** `⌘4`, or custom `.py` / `plugin.json` packages via **Plugins**). Hover over any button for its action bubble and shortcut.
+- **Views & plugins:** Switch between **Map**, **Traces**, **Posterior** (`PO7`, `Oz`, `PO8`), and mounted plugins (**Doodle** `⌘3`, **Calm** `⌘4`, **Runner** `⌘5`, or custom `.py` / `plugin.json` packages via **Plugins**). During **Doodle Jump** or **Alpha Ring Runner**, click **`Panels ▸` / `◂ Panels`** in the top game HUD (or use the **Plugins** submenu) to fold or restore both right-hand columns (the plugin control sidebar and the host inspector) for distraction-free gameplay. Hover over any button for its action bubble and shortcut.
 - **Electrode inspection:** Click any electrode for its raw trace, **FFT**, **STFT** (**MATLAB · Jet (Spectrum)** default, Parula, Intan, Viridis, or imported MATLAB RGB CSV via **View → Import MATLAB color map…**), and linear **Band power** meters (**Unicorn Suite** or **g.Pype** presets). Missing scans stay visible as gaps.
 - **Stream & telemetry:** Top-bar status shows **Online**, **Offline**, **Disconnected** (+ **Reconnect**), **Replay** (+ **Exit Replay**), or **Simulation**. Device inspector tracks **Missing EEG**, 3D head motion, automatic/manual trace gain, and the latest valid battery reading (held up to 10 s across brief telemetry gaps).
 - **Release updates:** Open **Help → Check for Updates…** or click **Check for Updates…** inside **Viewer Settings** (`⌘,`) to check GitHub Releases for macOS Apple Silicon `.dmg` or Windows x64 `-setup.exe` updates.
@@ -72,6 +72,7 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 ```sh
 # Launch directly into a built-in plugin (simulation mode)
 ./Unicorn-Viewer.command --simulate --open-plugin doodle_jump
+./Unicorn-Viewer.command --simulate --open-plugin alpha_ring_runner
 ./Unicorn-Viewer.command --simulate --plugin doodle_jump --open-plugin alpha_calm_trainer
 
 # Inspect, export, or import .gteg archives
@@ -106,7 +107,7 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 
    class MyAlphaPlugin(BaseViewerPlugin):
        def create_widget(self, ctx: PluginContext) -> QWidget:
-           self.tracker = PosteriorAlphaTracker(fs_hz=ctx.sample_rate_hz)
+           self.tracker = PosteriorAlphaTracker(sampling_rate=ctx.sample_rate_hz)
            panel = QWidget()
            layout = QVBoxLayout(panel)
            self.readout = QLabel(f"Channels: {', '.join(ctx.channel_names)}")

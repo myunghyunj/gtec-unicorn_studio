@@ -31,7 +31,7 @@ from PySide6.QtGui import (
     QPen,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from eeg_typography import mono_font, ui_font
 
@@ -70,6 +70,7 @@ class DoodleJumpCanvas(QWidget):
 
     startOrRestartRequested = Signal()
     pauseToggleRequested = Signal()
+    foldPanelsRequested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -157,6 +158,17 @@ class DoodleJumpCanvas(QWidget):
         self.replay_badge.hide()
         self._hud_row1.addWidget(self.replay_badge)
 
+        self._side_panels_folded: bool = False
+        self.fold_panels_button = QPushButton("Panels ▸")
+        self.fold_panels_button.setObjectName("nfHudFoldBtn")
+        self.fold_panels_button.setFont(ui_font(11, QFont.Weight.DemiBold))
+        self.fold_panels_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.fold_panels_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fold_panels_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.fold_panels_button.setToolTip("Fold side columns to maximize game view")
+        self.fold_panels_button.clicked.connect(self._on_fold_button_clicked)
+        self._hud_row1.addWidget(self.fold_panels_button)
+
         self._hud_root.addLayout(self._hud_row1)
         self._hud_root.addWidget(self._hud_row2_widget)
         self._hud_wrapped: bool = False
@@ -167,6 +179,25 @@ class DoodleJumpCanvas(QWidget):
     def set_light(self, light: bool) -> None:
         self._light = bool(light)
         self.top_hud.set_light(light)
+        self.update()
+
+    def _on_fold_button_clicked(self, _checked: bool = False) -> None:
+        self.foldPanelsRequested.emit()
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    @property
+    def side_panels_folded(self) -> bool:
+        return self._side_panels_folded
+
+    def set_side_panels_folded(self, folded: bool) -> None:
+        self._side_panels_folded = bool(folded)
+        if self._side_panels_folded:
+            self.fold_panels_button.setText("◂ Panels")
+            self.fold_panels_button.setToolTip("Show Doodle & inspector side columns")
+        else:
+            self.fold_panels_button.setText("Panels ▸")
+            self.fold_panels_button.setToolTip("Fold side columns to maximize game view")
+        self._position_hud()
         self.update()
 
     @property
@@ -242,6 +273,7 @@ class DoodleJumpCanvas(QWidget):
         fm_best = QFontMetrics(self.best_label.font())
         fm_boost = QFontMetrics(self.boost_label.font())
         fm_replay = QFontMetrics(self.replay_badge.font())
+        fm_fold = QFontMetrics(self.fold_panels_button.font())
 
         score_w = max(
             fm_score.horizontalAdvance(self.score_label.text()),
@@ -253,22 +285,30 @@ class DoodleJumpCanvas(QWidget):
             fm_boost.horizontalAdvance("ALPHA BOOST 100%"),
         ) + 6
         replay_w = (fm_replay.horizontalAdvance(self.replay_badge.text()) + 26) if self._replay_mode else 0
+        fold_w = max(
+            fm_fold.horizontalAdvance(self.fold_panels_button.text()),
+            fm_fold.horizontalAdvance("Panels ▸"),
+            fm_fold.horizontalAdvance("◂ Panels"),
+        ) + 22
 
         self.score_label.setMinimumWidth(score_w)
         self.best_label.setMinimumWidth(score_w)
         self.boost_label.setMinimumWidth(boost_w)
+        self.fold_panels_button.setMinimumWidth(fold_w)
         if self._replay_mode:
             self.replay_badge.setMinimumWidth(replay_w)
 
         inner_w = max(80, hud_w - 24)
-        single_row_w = score_w + 10 + boost_w + ((10 + replay_w) if self._replay_mode else 0)
+        single_row_w = (
+            score_w + 10 + boost_w + 10 + fold_w + ((10 + replay_w) if self._replay_mode else 0)
+        )
         win = self.window()
         win_w = win.width() if win is not None else self.width()
         should_wrap = (single_row_w > inner_w) or (self._replay_mode and win_w <= 980)
 
         if should_wrap != self._hud_wrapped:
             self._hud_wrapped = should_wrap
-            for w in (self.boost_label, self.replay_badge):
+            for w in (self.boost_label, self.replay_badge, self.fold_panels_button):
                 self._hud_row1.removeWidget(w)
                 self._hud_row2.removeWidget(w)
             while self._hud_row2.count():
@@ -276,6 +316,8 @@ class DoodleJumpCanvas(QWidget):
                 if item.widget() is not None:
                     item.widget().setParent(self.top_hud)
             if should_wrap:
+                self.fold_panels_button.setParent(self.top_hud)
+                self._hud_row1.addWidget(self.fold_panels_button)
                 self.boost_label.setParent(self._hud_row2_widget)
                 self.replay_badge.setParent(self._hud_row2_widget)
                 self._hud_row2.addWidget(self.boost_label)
@@ -286,8 +328,10 @@ class DoodleJumpCanvas(QWidget):
                 self._hud_row2_widget.hide()
                 self.boost_label.setParent(self.top_hud)
                 self.replay_badge.setParent(self.top_hud)
+                self.fold_panels_button.setParent(self.top_hud)
                 self._hud_row1.addWidget(self.boost_label)
                 self._hud_row1.addWidget(self.replay_badge)
+                self._hud_row1.addWidget(self.fold_panels_button)
             self.replay_badge.setVisible(self._replay_mode)
 
         row1_h = max(42, fm_score.height() + fm_best.height() + 2)

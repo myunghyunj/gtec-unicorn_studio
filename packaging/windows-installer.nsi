@@ -101,6 +101,17 @@ Section "Uninstall"
   Delete "$INSTDIR\Uninstall.exe"
 
   ; Remove ONLY built-in shipped plugin files so custom user plugins in $INSTDIR\plugins survive!
+  Delete "$INSTDIR\plugins\alpha_ring_runner\__init__.py"
+  Delete "$INSTDIR\plugins\alpha_ring_runner\canvas_widgets.py"
+  Delete "$INSTDIR\plugins\alpha_ring_runner\engine.py"
+  Delete "$INSTDIR\plugins\alpha_ring_runner\experiment_store.py"
+  Delete "$INSTDIR\plugins\alpha_ring_runner\plugin.json"
+  Delete "$INSTDIR\plugins\alpha_ring_runner\plugin.py"
+  Delete "$INSTDIR\plugins\alpha_ring_runner\spectrogram_buffer.py"
+  Delete "$INSTDIR\plugins\alpha_ring_runner\workspace.py"
+  RMDir /r "$INSTDIR\plugins\alpha_ring_runner\__pycache__"
+  RMDir "$INSTDIR\plugins\alpha_ring_runner"
+
   Delete "$INSTDIR\plugins\doodle_jump\__init__.py"
   Delete "$INSTDIR\plugins\doodle_jump\archive_timeline.py"
   Delete "$INSTDIR\plugins\doodle_jump\canvas.py"

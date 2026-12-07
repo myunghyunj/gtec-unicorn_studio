@@ -19,12 +19,14 @@ if __name__ == "__main__":
     assert "PySide6" not in sys.modules and "scipy" not in sys.modules
     catalog = eeg_plugin_catalog.discover_plugin_catalog(base_dir=payload, env_dirs="")
     ids = [m.id for m in catalog]
-    assert "doodle_jump" in ids and "alpha_calm_trainer" in ids, f"Missing built-in plugins: {ids}"
+    for required_id in ("doodle_jump", "alpha_calm_trainer", "alpha_ring_runner"):
+        assert required_id in ids, f"Missing built-in plugin {required_id!r} in {ids}"
 
     import view_eeg
+    from plugins.alpha_ring_runner import engine as runner_engine
     from plugins.doodle_jump import workspace
 
-    for module in (view_eeg, workspace):
+    for module in (view_eeg, workspace, runner_engine):
         expected = payload.joinpath(*module.__name__.split(".")).with_suffix(".py")
         if Path(module.__file__).resolve() != expected:
             raise SystemExit(f"Expected {expected}, imported {module.__file__}")

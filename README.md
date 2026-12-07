@@ -20,7 +20,7 @@
 
 - **Live 250 Hz EEG & Spectrum:** Electrode map, 8-channel raw traces, posterior view (`PO7`/`Oz`/`PO8`), per-electrode FFT/STFT (**MATLAB Jet**, Parula, Intan, Viridis, or custom MATLAB RGB CSV), linear band power, and 3D head motion inspector.
 - **Lossless `.gteg` v1.0 Archive & Replay:** Unfiltered 17-channel `float32` EEG + telemetry, `float64` timestamps, exact `uint32` counters, and SHA-256 verification — replay at 250 Hz across all views and plugins (`⌘O`).
-- **In-Process Plugin SDK:** Built-in **Doodle Jump Neurofeedback** (`⌘3`) and **Alpha Calm Trainer** (`⌘4`), plus zero-import discovery for single-file `.py` and `plugin.json` plugins sharing the single Bluetooth connection.
+- **In-Process Plugin SDK:** Built-in **Doodle Jump Neurofeedback** (`⌘3`), **Alpha Calm Trainer** (`⌘4`), and **Alpha Ring Runner** (`⌘5`), plus zero-import discovery for single-file `.py` and `plugin.json` plugins sharing the single Bluetooth connection.
 - **macOS & Windows Ready:** Built on **g.Pype v4.2.0** and `gtec-unicorn 2.0.0` (no separate device license code required) with built-in GitHub Releases update checks (**Help → Check for Updates…**).
 
 ## Quick start
@@ -52,7 +52,8 @@ Drop `--simulate` to connect to a powered-on Unicorn Hybrid Black headset (see [
 | [User Guide & CLI Reference](docs/USER_GUIDE.md) | Controls, shortcuts, screenshot gallery, `.gteg` v1.0 format, packaging, CLI tools, and vendor docs |
 | [Custom Plugins & Templates](docs/CUSTOM_PLUGINS.md) | Copy-paste templates for motor-cortex Mu/Beta sensors and 8-node contact calibrators |
 | [Plugin Architecture](docs/PLUGIN_ARCHITECTURE.md) | `PluginHost`, `eeg_plugin_sdk`, `ctx.shared_state`, and `.gteg` enrichment internals |
-| [Doodle Jump Plugin Spec](docs/DOODLE_PLUGIN_SPEC.md) | Neurofeedback DSP contract, calibration, dry-cap guard, and offscreen MP4 replay spec |
+| [Doodle Jump Plugin Spec](docs/DOODLE_PLUGIN_SPEC.md) | Neurofeedback DSP contract, calibration, foldable columns, dry-cap guard, and offscreen MP4 replay spec |
+| [Alpha Ring Runner Spec](docs/ALPHA_RING_RUNNER_SPEC.md) | Concentric 8–12 Hz target-ring modulation, paired 1-min Without/With-Aid protocol, and STFT pulse-train spec |
 | [Contributing](docs/CONTRIBUTING.md) | Local development setup, offline test suite (`-W error::ResourceWarning`), and licensing rules |
 | [Third-Party Notices](docs/THIRD_PARTY_NOTICES.md) | MIT license scope, g.tec GNCL non-redistribution rules, and colormap attributions |
 
@@ -62,7 +63,7 @@ Drop `--simulate` to connect to a powered-on Unicorn Hybrid Black headset (see [
 ├── view_eeg.py              # Main entry point (adds src/ to sys.path)
 ├── Unicorn-Viewer.{app,command,bat}  # Native macOS & Windows launchers
 ├── src/                     # Core viewer UI, DSP, streaming, .gteg archive & hardware-check modules
-├── plugins/                 # Built-in & drop-in plugins (doodle_jump/, alpha_bar_trainer.py)
+├── plugins/                 # Built-in & drop-in plugins (doodle_jump/, alpha_ring_runner/, alpha_bar_trainer.py)
 ├── docs/                    # Guides, architecture specs & preview screenshots
 ├── packaging/               # macOS .dmg, Windows .exe / NSIS installer & icon builders
 ├── scripts/                 # First-launch setup & macOS .app signing helpers

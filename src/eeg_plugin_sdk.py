@@ -20,6 +20,7 @@ import os
 import struct
 import sys
 import time
+import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -253,6 +254,113 @@ def load_plugin_from_metadata(
     """Import ``meta.source_path`` (with ``st_mtime_ns`` hot-reload) and instantiate the plugin."""
     module, attr_hint = load_plugin_module(meta, base_dir=base_dir)
     return instantiate_plugin_from_module(module, attr_hint=attr_hint, metadata=meta, kwargs=kwargs)
+
+
+class _HostInspectorFoldController:
+    """Host-scoped lease reconciling plugin side-panel folding with manual `Ctrl+I` toggles."""
+
+    def __init__(self, viewer: Any) -> None:
+        self._viewer_ref = weakref.ref(viewer)
+        self._folded_pages: weakref.WeakSet[Any] = weakref.WeakSet()
+        insp_btn = getattr(viewer, "inspector_button", None)
+        init_open = bool(insp_btn.isChecked()) if insp_btn is not None and callable(getattr(insp_btn, "isChecked", None)) else True
+        self._user_wants_inspector_open: bool = init_open
+        self._suppressed_by_fold: bool = False
+        self._programmatic_toggle: bool = False
+        if insp_btn is not None and hasattr(insp_btn, "toggled"):
+            try:
+                insp_btn.toggled.connect(self._on_inspector_button_toggled)
+            except Exception:
+                pass
+        pages = getattr(viewer, "pages", None)
+        if pages is not None and hasattr(pages, "currentChanged"):
+            try:
+                pages.currentChanged.connect(self._on_host_page_changed)
+            except Exception:
+                pass
+
+    def _on_inspector_button_toggled(self, checked: bool) -> None:
+        if self._programmatic_toggle:
+            return
+        self._user_wants_inspector_open = bool(checked)
+        self._suppressed_by_fold = False
+
+    def _on_host_page_changed(self, _index: int = 0) -> None:
+        self.reconcile()
+
+    def _set_button_checked(self, insp_btn: Any, checked: bool) -> None:
+        if bool(insp_btn.isChecked()) == bool(checked):
+            return
+        self._programmatic_toggle = True
+        try:
+            insp_btn.setChecked(bool(checked))
+        finally:
+            self._programmatic_toggle = False
+
+    def set_page_folded(self, page_widget: Any, folded: bool) -> None:
+        if page_widget is None:
+            return
+        if folded:
+            self._folded_pages.add(page_widget)
+        else:
+            self._folded_pages.discard(page_widget)
+        self.reconcile()
+
+    def release_page(self, page_widget: Any) -> None:
+        if page_widget is not None:
+            self._folded_pages.discard(page_widget)
+        self.reconcile()
+
+    def reconcile(self) -> None:
+        viewer = self._viewer_ref()
+        if viewer is None:
+            return
+        insp_btn = getattr(viewer, "inspector_button", None)
+        if insp_btn is None or not callable(getattr(insp_btn, "setChecked", None)) or not callable(getattr(insp_btn, "isChecked", None)):
+            return
+        pages = getattr(viewer, "pages", None)
+        active_page = pages.currentWidget() if pages is not None and callable(getattr(pages, "currentWidget", None)) else None
+        should_fold = bool(
+            active_page is not None
+            and active_page in self._folded_pages
+            and not bool(getattr(active_page, "is_popped_out", False))
+        )
+        if should_fold:
+            if not self._suppressed_by_fold:
+                self._user_wants_inspector_open = bool(insp_btn.isChecked())
+                self._suppressed_by_fold = True
+                if self._user_wants_inspector_open:
+                    self._set_button_checked(insp_btn, False)
+        elif self._suppressed_by_fold:
+            self._suppressed_by_fold = False
+            self._set_button_checked(insp_btn, self._user_wants_inspector_open)
+
+
+def _get_host_inspector_fold_controller(viewer: Any) -> Optional[_HostInspectorFoldController]:
+    if viewer is None:
+        return None
+    ctrl = getattr(viewer, "_plugin_inspector_fold_controller", None)
+    if not isinstance(ctrl, _HostInspectorFoldController):
+        try:
+            ctrl = _HostInspectorFoldController(viewer)
+            setattr(viewer, "_plugin_inspector_fold_controller", ctrl)
+        except Exception:
+            return None
+    return ctrl
+
+
+def sync_host_inspector_fold(viewer: Any, page_widget: Any, *, folded: bool) -> None:
+    """Register or update ``page_widget``'s side-panel fold state on ``viewer`` and reconcile."""
+    ctrl = _get_host_inspector_fold_controller(viewer)
+    if ctrl is not None:
+        ctrl.set_page_folded(page_widget, bool(folded))
+
+
+def release_host_inspector_fold(viewer: Any, page_widget: Any) -> None:
+    """Release ``page_widget``'s fold lease on ``viewer`` (e.g. on pop-out or unmount) and restore inspector."""
+    ctrl = _get_host_inspector_fold_controller(viewer)
+    if ctrl is not None:
+        ctrl.release_page(page_widget)
 
 
 # ---------------------------------------------------------------------------
@@ -975,5 +1083,6 @@ __all__ = [
     "compute_max_raw_ptp_uv_from_raw", "count_dropout_resets_from_raw",
     "discover_plugin_catalog", "enrich_gteg_manifest_key", "evaluate_channel_quality",
     "inspect_plugin_metadata", "instantiate_plugin_from_module", "load_plugin_from_metadata",
-    "load_plugin_module", "normalize_plugin_id", "resolve_channel_index",
+    "load_plugin_module", "normalize_plugin_id", "release_host_inspector_fold",
+    "resolve_channel_index", "sync_host_inspector_fold",
 ]

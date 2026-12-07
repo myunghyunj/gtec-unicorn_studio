@@ -56,7 +56,7 @@ PLUGIN_MANIFEST = {
     "segment_label": "Calm",
     "shortcut": "Ctrl+4",
     "order": 20,
-    "version": "1.0.0",
+    "version": "1.2.0",
     "description": "Real-time posterior 8–12 Hz alpha calm meter & breath pacer built on eeg_plugin_sdk.",
 }
 
