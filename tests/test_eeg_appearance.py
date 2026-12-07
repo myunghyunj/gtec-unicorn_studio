@@ -85,7 +85,21 @@ class AppearanceTest(unittest.TestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         path = str(Path(directory) / "viewer.ini")
         self.settings = QSettings(path, QSettings.Format.IniFormat)
-        self.enterContext(patch("eeg_window.QSettings", side_effect=lambda *_: QSettings(path, QSettings.Format.IniFormat)))
+        created_settings = [self.settings]
+
+        def _make_settings(*_):
+            s = QSettings(path, QSettings.Format.IniFormat)
+            created_settings.append(s)
+            return s
+
+        def _sync_all_settings():
+            for s in created_settings:
+                s.sync()
+            created_settings.clear()
+            self.settings = None
+
+        self.addCleanup(_sync_all_settings)
+        self.enterContext(patch("eeg_window.QSettings", side_effect=_make_settings))
         self.addCleanup(self.app.styleHints().unsetColorScheme)
 
     def open_viewer(self):

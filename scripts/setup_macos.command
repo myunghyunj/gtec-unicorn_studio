@@ -99,6 +99,6 @@ fi
 
 echo "Launching gtec-Unicorn Studio..."
 if [[ $# -gt 0 ]]; then
-  exec "$PY_EXE" "$ROOT_DIR/view_eeg.py" "$@"
+  exec "$PY_EXE" -B "$ROOT_DIR/view_eeg.py" "$@"
 fi
-open "$ROOT_DIR/gtec-Unicorn-Studio.app" || exec "$PY_EXE" "$ROOT_DIR/view_eeg.py"
+open "$ROOT_DIR/gtec-Unicorn-Studio.app" || exec "$PY_EXE" -B "$ROOT_DIR/view_eeg.py"

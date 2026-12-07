@@ -43,7 +43,7 @@ if [[ -f "${APP_BUNDLE}/Contents/Resources/AppIcon.icns" ]]; then
 fi
 
 # Check the metadata that will actually be signed, against the shipped project version.
-PYTHONPATH="${ROOT_DIR}/src" python3 - "${ROOT_DIR}" "${STAGED_APP}" <<'PYTHON'
+PYTHONPATH="${ROOT_DIR}/src" python3 -B - "${ROOT_DIR}" "${STAGED_APP}" <<'PYTHON'
 import plistlib
 import sys
 from pathlib import Path

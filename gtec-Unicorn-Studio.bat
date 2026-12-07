@@ -21,5 +21,5 @@ if not exist "%PY_EXE%" (
     echo ERROR: Python virtual environment not found at "%PY_EXE%". 1>&2
     exit /b 1
 )
-"%PY_EXE%" "%ROOT_DIR%view_eeg.py" %*
+"%PY_EXE%" -B "%ROOT_DIR%view_eeg.py" %*
 exit /b %ERRORLEVEL%

@@ -464,6 +464,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
 
     size_t pos = 0;
     pos = append_quoted_arg(cmdline, cmd_cap, pos, py_exe);
+    pos = append_quoted_arg(cmdline, cmd_cap, pos, L"-B");
     pos = append_quoted_arg(cmdline, cmd_cap, pos, view_script);
     for (int i = 1; i < argc; ++i) {
         pos = append_quoted_arg(cmdline, cmd_cap, pos, argv[i]);

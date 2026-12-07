@@ -19,4 +19,4 @@ if [[ "$NEEDS_SETUP" -eq 1 ]]; then
   exec "$ROOT_DIR/scripts/setup_macos.command" "$@"
 fi
 
-exec "$PY_EXE" "$ROOT_DIR/view_eeg.py" "$@"
+exec "$PY_EXE" -B "$ROOT_DIR/view_eeg.py" "$@"

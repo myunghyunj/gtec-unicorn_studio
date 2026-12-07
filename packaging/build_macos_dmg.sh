@@ -46,7 +46,7 @@ done
 
 read_project_version() {
   local pyproject="$1"
-  python3 - "$pyproject" <<'PY'
+  python3 -B - "$pyproject" <<'PY'
 import pathlib, re, sys
 
 pyproject = pathlib.Path(sys.argv[1])
@@ -276,7 +276,7 @@ stage_macos_payload() {
     verify_macho_target "$dst_app/Contents/MacOS/UnicornStudio"
 
     # Strict allowlist + GNCL non-redistribution + zero private/scratch audit
-    python3 "$REPO_ROOT/packaging/build_windows.py" --audit-stage "$temp_bundle" --audit-target macos
+    python3 -B "$REPO_ROOT/packaging/build_windows.py" --audit-stage "$temp_bundle" --audit-target macos
     if find "$temp_bundle" \( \
         -iname "*gpype*" -o -iname "*gtec_unicorn*" -o -iname "*.dylib" -o -iname "*.so" \
         -o -iname "*.gteg" -o -iname "*.mp4" -o -iname "*.mov" \

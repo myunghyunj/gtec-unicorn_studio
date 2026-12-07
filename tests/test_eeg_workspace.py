@@ -657,23 +657,30 @@ class WorkspaceTest(unittest.TestCase):
         viewer.set_appearance_mode("light")
 
         # link_spectrogram_choice matches by data (even if indices differ) without peer QSettings loops
+        old_preferences = viewer.preferences
         with TemporaryDirectory() as tmp:
-            viewer.preferences = QSettings(str(Path(tmp) / "prefs.ini"), QSettings.Format.IniFormat)
-            viewer.toggle_detail(2)
-            viewer.toggle_detail(3)
-            d1, d2 = viewer.details[2], viewer.details[3]
-            d2.colormap.insertItem(0, "Sentinel", "__sentinel__")
-            d2.db_range.insertItem(0, "Sentinel", (-999, 999))
-            with patch.object(viewer.preferences, "value", wraps=viewer.preferences.value) as pref_read:
-                d1.colormap.setCurrentIndex(d1.colormap.findData("Intan"))
-                self.assertEqual(d2.colormap.currentData(), "Intan")
-                self.assertEqual(d2.db_scale.colorMap().name, "Intan")
-                self.assertEqual(pref_read.call_count, 1)
-            with patch.object(viewer.preferences, "value", wraps=viewer.preferences.value) as pref_read:
-                d1.db_range.setCurrentIndex(2)
-                self.assertEqual(tuple(d2.db_range.currentData()), tuple(d1.db_range.currentData()))
-                self.assertEqual(tuple(d2.db_scale.levels()), tuple(d1.db_range.currentData()))
-                self.assertEqual(pref_read.call_count, 1)
+            tmp_preferences = QSettings(str(Path(tmp) / "prefs.ini"), QSettings.Format.IniFormat)
+            viewer.preferences = tmp_preferences
+            try:
+                viewer.toggle_detail(2)
+                viewer.toggle_detail(3)
+                d1, d2 = viewer.details[2], viewer.details[3]
+                d2.colormap.insertItem(0, "Sentinel", "__sentinel__")
+                d2.db_range.insertItem(0, "Sentinel", (-999, 999))
+                with patch.object(viewer.preferences, "value", wraps=viewer.preferences.value) as pref_read:
+                    d1.colormap.setCurrentIndex(d1.colormap.findData("Intan"))
+                    self.assertEqual(d2.colormap.currentData(), "Intan")
+                    self.assertEqual(d2.db_scale.colorMap().name, "Intan")
+                    self.assertEqual(pref_read.call_count, 1)
+                with patch.object(viewer.preferences, "value", wraps=viewer.preferences.value) as pref_read:
+                    d1.db_range.setCurrentIndex(2)
+                    self.assertEqual(tuple(d2.db_range.currentData()), tuple(d1.db_range.currentData()))
+                    self.assertEqual(tuple(d2.db_scale.levels()), tuple(d1.db_range.currentData()))
+                    self.assertEqual(pref_read.call_count, 1)
+            finally:
+                tmp_preferences.sync()
+                viewer.preferences = old_preferences
+                del tmp_preferences
 
     def test_waveform_canvas_boundary_scale_step_and_overflow_guards(self):
         canvas = WaveformCanvas(sample_rate=250)

@@ -1945,6 +1945,7 @@ with tempfile.TemporaryDirectory() as td:
             ):
                 with self.assertRaises(OSError):
                     err_logger.close()
+            self.assertEqual(err_logger._recorder.stop(overwrite=True), err_dir / "err_run.gteg")
 
     # ------------------------------------------------------------------
     # Test 13: First-class --gteg analysis on ChatGPT RawRecorder recording

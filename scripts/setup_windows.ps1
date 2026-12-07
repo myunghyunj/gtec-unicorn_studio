@@ -177,7 +177,7 @@ if ($Launch) {
         }
     } else {
         $PyLauncher = if (Test-Path $VenvPythonW) { $VenvPythonW } else { $VenvPython }
-        $FullArgs = @((Join-Path $RepoRoot "view_eeg.py")) + $LaunchArgs.ToArray()
+        $FullArgs = @("-B", (Join-Path $RepoRoot "view_eeg.py")) + $LaunchArgs.ToArray()
         $QuotedArgs = ($FullArgs | ForEach-Object { Format-Win32Arg $_ }) -join " "
         Start-Process -FilePath $PyLauncher -ArgumentList $QuotedArgs -WorkingDirectory $UserWorkDir
     }

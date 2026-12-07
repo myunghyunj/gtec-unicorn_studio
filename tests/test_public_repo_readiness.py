@@ -890,6 +890,9 @@ def create_plugin(**_kwargs):
             primary_ini.setValue("appearance/mode", "light")
             self.assertFalse(eeg_window._migrate_legacy_preferences(primary_ini, legacy_ini))
             self.assertEqual(primary_ini.value("appearance/mode"), "light")
+            primary_ini.sync()
+            legacy_ini.sync()
+            del primary_ini, legacy_ini
 
         # 2. Windows NSIS installer defaults to legacy InstallLocation on v1.0.x upgrade & smoke checks cleanup
         nsi_text = (REPO_ROOT / "packaging" / "windows-installer.nsi").read_text(encoding="utf-8")
