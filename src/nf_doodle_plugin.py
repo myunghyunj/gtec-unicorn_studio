@@ -58,7 +58,9 @@ _LAZY_EXPORT_NAMES: frozenset[str] = frozenset(
 PLUGIN_MANIFEST: dict[str, Any] = {
     "id": "doodle_jump", "name": "Doodle Jump Neurofeedback",
     "menu_title": "Open Doodle Jump Neurofeedback", "segment_label": "Doodle",
-    "shortcut": "Ctrl+3", "order": 10, "version": "1.0.0", "entrypoint": "create_plugin",
+    "shortcut": "Ctrl+3", "order": 10, "version": "1.0.0",
+    "description": "Posterior 8–12 Hz alpha neurofeedback game with 20 s personal calibration and synchronized .gteg archiving.",
+    "entrypoint": "create_plugin",
 }
 
 

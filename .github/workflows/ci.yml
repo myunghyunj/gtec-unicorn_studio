@@ -28,6 +28,12 @@ jobs:
           uv python install 3.12
           uv venv .venv --python 3.12
           uv pip install --python .venv/bin/python -r requirements.txt
+          chmod +x ./scripts/build_macos_app.sh ./scripts/setup_macos.command ./packaging/build_macos_dmg.sh ./scripts/smoke_macos_distribution.sh
+          .venv/bin/python scripts/check_release_version.py
+          uv build --wheel --out-dir "$RUNNER_TEMP/wheels"
+          uv pip install --python .venv/bin/python --no-deps "$RUNNER_TEMP"/wheels/*.whl
+          .venv/bin/python -I -c "import view_eeg; from plugins.doodle_jump import plugin, workspace; from importlib.metadata import version; from eeg_updates import installed_version; assert installed_version() == version('unicorn-eeg-viewer')"
+          .venv/bin/unicorn-viewer --help
 
       - name: Verify ffmpeg and ffprobe for deterministic .mp4 replay tests
         run: |
@@ -47,6 +53,7 @@ jobs:
           MINOS="$(vtool -show-build Unicorn-Viewer.app/Contents/MacOS/UnicornViewer | awk '$1 == "minos" { print $2; exit }')"
           test "$MINOS" = "14.0"
           (cd dist/macos && shasum -a 256 -c *.dmg.sha256)
+          ./scripts/smoke_macos_distribution.sh dist/macos/*.dmg
 
       - name: Run full headless test suite (strict ResourceWarning check)
         env:
@@ -167,6 +174,7 @@ jobs:
             $expected = ((Get-Content -Raw $sidecar).Trim() -split '\s+')[0].ToLowerInvariant()
             $actual = (Get-FileHash -Algorithm SHA256 -Path $artifact.FullName).Hash.ToLowerInvariant()
             if ($expected -ne $actual) { throw "SHA-256 mismatch for $($artifact.Name)" }
+            Write-Output "$actual  $($artifact.Name)"
           }
 
           # Smoke-test Unicorn-Viewer.exe directly from the extracted release .zip layout
@@ -182,12 +190,15 @@ jobs:
             [System.Text.UTF8Encoding]::new($false)
           )
           try {
+            .venv/Scripts/python.exe -I -W error::ResourceWarning scripts/smoke_installed_payload.py "$extractedDir"
+            if ($LASTEXITCODE -ne 0) { throw "Extracted Windows payload smoke test failed" }
             $proc = Start-Process -FilePath (Join-Path $extractedDir "Unicorn-Viewer.exe") -ArgumentList "--help" -PassThru -Wait
             if ($proc.ExitCode -ne 0) { throw "Unicorn-Viewer.exe --help exited with $($proc.ExitCode)" }
           } finally {
             cmd /c rmdir (Join-Path $extractedDir ".venv") 2>$null | Out-Null
             Remove-Item -Recurse -Force $smokeRoot -ErrorAction SilentlyContinue
           }
+          ./scripts/smoke_windows_installer.ps1 -Installer $setupFiles[0].FullName
 
       - name: Upload Windows .zip & -setup.exe artifacts
         uses: actions/upload-artifact@v4

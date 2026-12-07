@@ -411,3 +411,40 @@ class RecordToolbarTest(unittest.TestCase):
         self.assertTrue(any('sdk enricher boom' in r.getMessage() or r.exc_info for r in logs.records))
         self.assertEqual(read_gteg(target, verify_checksums=True).sample_count, 10)
 
+    def test_recording_sealed_signal_and_recorded_window_contiguous_tracking(self):
+        from eeg_nf_dsp import PosteriorAlphaTracker
+
+        self.feed(0)
+        events = []
+        self.viewer.recording.recordingSealed.connect(lambda reason: events.append(('sealed', reason)))
+        self.viewer.recording.settled.connect(lambda ok: events.append(('settled', ok)))
+        target = self.folder / 'sealed_order.gteg'
+        self.assertTrue(self.viewer.recording.start_to(target, overwrite=True))
+        self.feed(10)
+        self.viewer.recording.finish(reason='headset_disconnected')
+        self.assertEqual(events[:1], [('sealed', 'headset_disconnected')])
+        self.wait_for_save()
+        self.assertEqual(events, [('sealed', 'headset_disconnected'), ('settled', True)])
+
+        # Verify PosteriorAlphaTracker.recorded_window_contiguous detects interior unrecorded gaps
+        tracker = PosteriorAlphaTracker(win_samples=500, hop_samples=25)
+        eeg = np.zeros((250, 8), dtype=np.float32)
+        tel1 = np.ones((250, 9), dtype=np.float32)
+        tel1[:, 7] = np.arange(0, 250, dtype=np.float32)
+        tel2 = np.ones((250, 9), dtype=np.float32)
+        tel2[:, 7] = np.arange(250, 500, dtype=np.float32)
+        tel3 = np.ones((250, 9), dtype=np.float32)
+        tel3[:, 7] = np.arange(500, 750, dtype=np.float32)
+
+        # First 250 samples unrecorded, next 250 recorded (0..249): window is NOT contiguous recorded
+        self.assertEqual(tracker.push_frame(eeg, tel1, 1.0, recorded_sample_index=None), [])
+        ests_partial = tracker.push_frame(eeg, tel2, 2.0, recorded_sample_index=0)
+        self.assertTrue(ests_partial)
+        self.assertFalse(ests_partial[-1].recorded_window_contiguous)
+
+        # Next 250 samples recorded (250..499): full 500-sample window IS contiguous recorded
+        ests_full = tracker.push_frame(eeg, tel3, 3.0, recorded_sample_index=250)
+        self.assertTrue(ests_full)
+        self.assertTrue(ests_full[-1].recorded_window_contiguous)
+
+

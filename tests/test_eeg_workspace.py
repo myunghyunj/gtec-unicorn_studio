@@ -37,6 +37,22 @@ from gteg_format import write_gteg
 
 
 class FinderLaunchTest(unittest.TestCase):
+    def test_restart_uses_the_launcher_in_a_relocated_release_app(self):
+        with TemporaryDirectory(prefix="Unicorn release ") as tmp:
+            contents = Path(tmp).resolve() / "My EEG Viewer.app" / "Contents"
+            runtime = contents / "Resources" / "runtime"
+            runtime.mkdir(parents=True)
+            launcher = contents / "MacOS" / "UnicornViewer"
+            launcher.parent.mkdir()
+            launcher.touch()
+            argv = [str(runtime / "view_eeg.py"), "--simulate"]
+            with patch.object(view_eeg, "__file__", argv[0]), \
+                 patch.dict(sys._xoptions, unicorn_viewer_bundle=str(launcher)), \
+                 patch.object(os, "execv", side_effect=SystemExit) as execute, \
+                 self.assertRaises(SystemExit):
+                view_eeg.restart_viewer(argv)
+            execute.assert_called_once_with(launcher, [str(launcher), "--simulate"])
+
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("cc") and
                          importlib.util.find_spec("Foundation"), "Requires macOS, cc and PyObjC")
     def test_finder_bundle_and_venv_survive_a_relaunch(self):

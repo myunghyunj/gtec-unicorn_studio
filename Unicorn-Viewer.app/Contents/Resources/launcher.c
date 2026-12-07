@@ -1,5 +1,5 @@
-/* Build from the project root with:
-   cc -Os Unicorn-Viewer.app/Contents/Resources/launcher.c -o Unicorn-Viewer.app/Contents/MacOS/UnicornViewer */
+/* The checkout launcher uses its sibling project. The distributed launcher
+   uses its signed resources and a per-user Python environment. */
 #include <dlfcn.h>
 #include <libgen.h>
 #include <limits.h>
@@ -11,60 +11,73 @@
 
 typedef int (*python_main)(int, char **);
 
-static python_main venv_python_main(void) {
-    /* Ask the venv which shared library matches this exact interpreter. The
-       probe takes no user arguments and skips environment and site imports. */
-    FILE *probe = popen(
-        "exec .venv/bin/python -I -S -c 'import os,sysconfig;"
+/* These fixed shell commands run from the project root. Only the child stdout
+   carries its single absolute path; installation diagnostics go to a log. */
+static int read_path(const char *command, char *path, size_t size) {
+    FILE *child = popen(command, "r");
+    if (!child) return -1;
+    size_t n = fread(path, 1, size, child);
+    if (pclose(child) != 0 || n == 0 || n == size || path[0] != '/') return -1;
+    path[n] = '\0';
+    return 0;
+}
+
+static python_main venv_python_main(const char *python) {
+    if (setenv("UNICORN_LAUNCH_PYTHON", python, 1) != 0) return NULL;
+    char path[PATH_MAX];
+    int result = read_path(
+        "exec \"$UNICORN_LAUNCH_PYTHON\" -I -S -c 'import os,sysconfig;"
         "g=sysconfig.get_config_var;"
         "root=(g(\"PYTHONFRAMEWORKPREFIX\") if g(\"PYTHONFRAMEWORK\") else g(\"LIBDIR\"));"
-        "print(os.path.join(root,g(\"LDLIBRARY\")),end=\"\")'", "r");
-    if (!probe) return NULL;
-    char path[PATH_MAX];
-    size_t n = fread(path, 1, sizeof(path), probe);
-    if (pclose(probe) != 0 || n == 0 || n == sizeof(path) || path[0] != '/') return NULL;
-    path[n] = '\0';
-    /* Extension modules import CPython symbols from the global namespace. */
+        "print(os.path.join(root,g(\"LDLIBRARY\")),end=\"\")'", path, sizeof(path));
+    unsetenv("UNICORN_LAUNCH_PYTHON");
+    if (result != 0) return NULL;
     void *library = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
     return library ? (python_main)dlsym(library, "Py_BytesMain") : NULL;
 }
 
 static int run_viewer(const char *bundle_exe, int argc, char **argv) {
-    char directory[PATH_MAX];
+    char directory[PATH_MAX], python[PATH_MAX], script[PATH_MAX];
     strlcpy(directory, bundle_exe, sizeof(directory));
-    if (chdir(dirname(directory)) != 0 || chdir("../../..") != 0 ||
-        access("view_eeg.py", R_OK) != 0) return -1;
-    if (access(".venv/bin/python", X_OK) != 0) {
-        return (access(".", W_OK) == 0) ? -3 : -2;
-    }
+    if (chdir(dirname(directory)) != 0) return -1;
 
+#ifdef UNICORN_PACKAGED
+    if (chdir("../Resources/runtime") != 0 || !realpath("view_eeg.py", script)) return -1;
+    if (read_path("exec /bin/zsh -f scripts/setup_macos.command --bundle-python", python, sizeof(python)) != 0)
+        return -4;
+    const char *home = getenv("HOME");
+    if (!home || chdir(home) != 0) return -1;
+#else
+    if (chdir("../../..") != 0 || !realpath("view_eeg.py", script)) return -1;
+    if (access(".venv/bin/python", X_OK) != 0) return access(".", W_OK) == 0 ? -3 : -2;
     /* Keep the venv symlink in argv[0] for CPython prefix discovery. */
-    char venv_python[PATH_MAX];
-    const char suffix[] = "/.venv/bin/python";
-    if (!getcwd(venv_python, sizeof(venv_python) - strlen(suffix))) return -1;
-    strcat(venv_python, suffix);
+    if (!getcwd(python, sizeof(python)) ||
+        strlcat(python, "/.venv/bin/python", sizeof(python)) >= sizeof(python)) return -1;
+#endif
 
     char bundle_option[sizeof("unicorn_viewer_bundle=") + PATH_MAX];
     snprintf(bundle_option, sizeof(bundle_option), "unicorn_viewer_bundle=%s", bundle_exe);
-    char **args = calloc((size_t)argc + 4, sizeof(*args));
+    char **args = calloc((size_t)argc + 5, sizeof(*args));
     if (!args) return -1;
-    args[0] = venv_python;
-    args[1] = "-X";
-    args[2] = bundle_option;
-    args[3] = "view_eeg.py";
-    for (int i = 1; i < argc; ++i) args[i + 3] = argv[i];
+    args[0] = python;
+    args[1] = "-B";
+    args[2] = "-X";
+    args[3] = bundle_option;
+    args[4] = script;
+    for (int i = 1; i < argc; ++i) args[i + 4] = argv[i];
 
-    python_main run = venv_python_main();
+    python_main run = venv_python_main(python);
     if (run) {
-        int result = run(argc + 3, args);
+        int result = run(argc + 4, args);
         free(args);
-        if (result != 0 && argc == 1 && access(".venv/.unicorn_setup_complete", R_OK) != 0) {
-            return (access(".", W_OK) == 0) ? -3 : -2;
-        }
+#ifndef UNICORN_PACKAGED
+        if (result != 0 && argc == 1 && access(".venv/.unicorn_setup_complete", R_OK) != 0)
+            return access(".", W_OK) == 0 ? -3 : -2;
+#endif
         return result;
     }
     /* Static-only CPython installs can still launch the viewer. */
-    execv(venv_python, args);
+    execv(python, args);
     free(args);
     return -1;
 }
@@ -77,15 +90,19 @@ int main(int argc, char **argv) {
         result = run_viewer(bundle_exe, argc, argv);
         if (result >= 0) return result;
     }
-    const char *alert_script =
-        "display alert \"Unicorn Viewer could not start\" message \"Keep this launcher in the project folder beside view_eeg.py and its Python environment.\" as critical";
-    if (result == -2) {
-        alert_script =
-            "display alert \"Copy Unicorn Viewer to a writable folder first\" message \"You opened Unicorn-Viewer.app from a read-only folder or .dmg disk image. Drag the entire 'Unicorn Viewer' folder to Applications (or another writable folder), then double-click Unicorn-Viewer.command once to set up .venv.\" as critical";
-    } else if (result == -3) {
-        alert_script =
-            "display alert \"First-time Python setup required\" message \"Python environment (.venv) is not set up yet. Double-click Unicorn-Viewer.command (or scripts/setup_macos.command) once to install dependencies from PyPI, then open Unicorn-Viewer.app.\" as critical";
+#ifdef UNICORN_PACKAGED
+    const char *message = result == -4
+        ? "Dependency setup failed. Check your internet connection and install uv or Python 3.12, then reopen Unicorn Viewer. Setup details are in ~/Library/Application Support/Unicorn Viewer/setup.log."
+        : "The application is missing required files or could not launch Python. Copy Unicorn-Viewer.app again from the disk image.";
+#else
+    const char *message = "Keep this development launcher in the project folder beside view_eeg.py and its Python environment.";
+    if (result == -2) message = "Copy the source project to a writable folder and run Unicorn-Viewer.command.";
+    if (result == -3) message = "Run Unicorn-Viewer.command once to install the development environment, then reopen the app.";
+#endif
+    fprintf(stderr, "Unicorn Viewer could not start: %s\n", message);
+    if (argc == 1) {
+        const char *dialog = "on run argv\ndisplay alert \"Unicorn Viewer could not start\" message (item 1 of argv) as critical\nend run";
+        execl("/usr/bin/osascript", "osascript", "-e", dialog, message, (char *)NULL);
     }
-    execl("/usr/bin/osascript", "osascript", "-e", alert_script, (char *)NULL);
     return 1;
 }

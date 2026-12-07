@@ -148,9 +148,7 @@ ALLOWLIST_FILES=(
   "docs/THIRD_PARTY_NOTICES.md"
   "docs/USER_GUIDE.md"
   # macOS launcher & setup scripts
-  "Unicorn-Viewer.command"
   "scripts/setup_macos.command"
-  "scripts/build_macos_app.sh"
   # Assets, documentation preview screenshots & built-in plugins
   "assets/logo.png"
   "docs/previews/liquid-glass-inspector-dark.png"
@@ -191,7 +189,6 @@ validate_macos_inputs() {
   local src_app="$src_root/Unicorn-Viewer.app"
   for rel in \
     "Contents/Info.plist" \
-    "Contents/MacOS/UnicornViewer" \
     "Contents/Resources/launcher.c"
   do
     if [[ ! -f "$src_app/$rel" ]]; then
@@ -240,21 +237,21 @@ stage_macos_payload() {
   mkdir -p "$temp_bundle"
 
   {
+    local dst_app="$temp_bundle/Unicorn-Viewer.app"
+    local runtime="$dst_app/Contents/Resources/runtime"
     local rel src dst
     for rel in "${ALLOWLIST_FILES[@]}"; do
       src="$src_root/$rel"
-      dst="$temp_bundle/$rel"
+      dst="$runtime/$rel"
       mkdir -p "$(dirname "$dst")"
       cp -p "$src" "$dst"
     done
 
     # Stage ONLY allowlisted files inside Unicorn-Viewer.app
     local src_app="$src_root/Unicorn-Viewer.app"
-    local dst_app="$temp_bundle/Unicorn-Viewer.app"
     mkdir -p "$dst_app/Contents/MacOS" "$dst_app/Contents/Resources"
     for rel in \
       "Contents/Info.plist" \
-      "Contents/MacOS/UnicornViewer" \
       "Contents/Resources/launcher.c"
     do
       cp -p "$src_app/$rel" "$dst_app/$rel"
@@ -263,19 +260,18 @@ stage_macos_payload() {
       cp -p "$src_app/Contents/Resources/AppIcon.icns" "$dst_app/Contents/Resources/AppIcon.icns"
     fi
 
-    if command -v cc >/dev/null 2>&1; then
-      cc -arch "$ARCH" -mmacosx-version-min="$MIN_MACOS" -Os \
-        "$dst_app/Contents/Resources/launcher.c" \
-        -o "$dst_app/Contents/MacOS/UnicornViewer"
-    fi
-
-    chmod +x \
-      "$temp_bundle/Unicorn-Viewer.command" \
-      "$temp_bundle/scripts/setup_macos.command" \
-      "$temp_bundle/scripts/build_macos_app.sh" \
-      "$dst_app/Contents/MacOS/UnicornViewer"
+    cc -arch "$ARCH" -mmacosx-version-min="$MIN_MACOS" -Os -DUNICORN_PACKAGED \
+      "$dst_app/Contents/Resources/launcher.c" \
+      -o "$dst_app/Contents/MacOS/UnicornViewer"
+    chmod +x "$runtime/scripts/setup_macos.command" "$dst_app/Contents/MacOS/UnicornViewer"
 
     xattr -cr "$dst_app" 2>/dev/null || true
+    for version_key in CFBundleVersion CFBundleShortVersionString; do
+      if [[ "$(plutil -extract "$version_key" raw "$dst_app/Contents/Info.plist")" != "$VERSION" ]]; then
+        echo "ERROR: Staged $version_key must equal $VERSION" >&2
+        exit 1
+      fi
+    done
     codesign --force --deep --sign - "$dst_app"
     codesign --verify --deep --strict "$dst_app"
     verify_macho_target "$dst_app/Contents/MacOS/UnicornViewer"
@@ -319,22 +315,35 @@ fi
 DMG_NAME="unicorn-viewer-${VERSION}-macos-arm64.dmg"
 DMG_PATH="$OUT_DIR/$DMG_NAME"
 
-STAGE_ROOT="$(mktemp -d /private/tmp/unicorn-viewer-dmg.XXXXXX)"
-cleanup() { rm -rf "$STAGE_ROOT"; }
+BUILD_ROOT="$(mktemp -d /private/tmp/unicorn-viewer-dmg.XXXXXX)"
+cleanup() { rm -rf "$BUILD_ROOT"; }
 trap cleanup EXIT
 
-BUNDLE_ROOT="$STAGE_ROOT/Unicorn Viewer"
-mkdir -p "$OUT_DIR"
+STAGE_ROOT="$BUILD_ROOT/volume"
+mkdir -p "$OUT_DIR" "$STAGE_ROOT"
+stage_macos_payload "$SOURCE_ROOT" "$STAGE_ROOT"
 
-stage_macos_payload "$SOURCE_ROOT" "$BUNDLE_ROOT"
+volume_name="Unicorn Viewer ${VERSION}"
+image="$BUILD_ROOT/$DMG_NAME"
+if LC_ALL=C hdiutil create -volname "$volume_name" -srcfolder "$STAGE_ROOT" \
+    -ov -format UDZO "$image" 2>"$BUILD_ROOT/create.log"; then
+  cat "$BUILD_ROOT/create.log" >&2
+else
+  create_status=$?
+  cat "$BUILD_ROOT/create.log" >&2
+  if ! grep -Fxq 'hdiutil: create failed - Device not configured' "$BUILD_ROOT/create.log"; then
+    exit "$create_status"
+  fi
+  # Some native build environments cannot attach a virtual disk. This route
+  # writes HFS+ metadata and the same compressed UDZO format without mounting.
+  echo "Building HFS+ image without a virtual disk device (makehybrid + convert)."
+  hdiutil makehybrid -hfs -hfs-volume-name "$volume_name" \
+    -o "$BUILD_ROOT/payload.hfs.dmg" "$STAGE_ROOT"
+  hdiutil convert "$BUILD_ROOT/payload.hfs.dmg" -ov -format UDZO -o "$image"
+fi
 
-rm -f "$DMG_PATH" "$DMG_PATH.sha256"
-hdiutil create \
-  -volname "Unicorn Viewer ${VERSION}" \
-  -srcfolder "$STAGE_ROOT" \
-  -ov -format UDZO \
-  "$DMG_PATH"
-
+hdiutil verify "$image"
+mv -f "$image" "$DMG_PATH"
 (cd "$OUT_DIR" && shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256")
 echo "Built and verified $DMG_PATH"
 cat "${DMG_PATH}.sha256"
