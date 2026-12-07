@@ -46,9 +46,8 @@ verify_deps() {
 
 is_ready() {
   [[ -x "$PY_EXE" && -f "$STAMP_FILE" && "$(<"$STAMP_FILE")" == "$REQ_SHA" ]] || return 1
-  # The packaged marker is in a requirements-specific environment; imports
-  # were checked before writing it. Reopening the app should work offline.
-  [[ "$BUNDLED" == 1 ]] || verify_deps
+  # Detect damage to a previously installed environment before starting the GUI.
+  verify_deps
 }
 
 if ! is_ready; then
