@@ -26,7 +26,7 @@
 ## Quick start
 
 Download the latest release from [GitHub Releases](https://github.com/myunghyunj/gtec_unicorn-viewer/releases):
-- **macOS (Apple Silicon, macOS 14+):** `unicorn-viewer-<version>-macos-arm64.dmg` — drag **Unicorn Viewer** to a writable folder and run `scripts/setup_macos.command` on first launch.
+- **macOS (Apple Silicon, macOS 14+)**. Open the DMG, drag **Unicorn-Viewer.app** to Applications, eject the DMG, and open the app. The first launch installs Python dependencies and needs an internet connection.
 - **Windows (64-bit Windows 10/11):** `unicorn-viewer-<version>-windows-x64-setup.exe` or portable `.zip` — launch `Unicorn-Viewer.exe` (first launch installs PyPI packages into `.venv`).
 
 Or run from source (`Python 3.10–3.14`):

@@ -129,7 +129,6 @@ ALLOWLISTED_WINDOWS_NESTED_FILES = (
 ALLOWLISTED_MACOS_NESTED_FILES = (
     *ALLOWLISTED_COMMON_NESTED_FILES,
     "scripts/setup_macos.command",
-    "scripts/build_macos_app.sh",
 )
 
 ALLOWLISTED_WINDOWS_ROOT_FILES = frozenset(
@@ -141,18 +140,14 @@ ALLOWLISTED_WINDOWS_ROOT_FILES = frozenset(
     }
 )
 
-ALLOWLISTED_MACOS_ROOT_FILES = frozenset(
-    {
-        *ALLOWLISTED_ROOT_PYTHON_MODULES,
-        *SHIPPED_COMMON_TOP_FILES,
-        "Unicorn-Viewer.command",
-    }
-)
+ALLOWLISTED_MACOS_RUNTIME_FILES = frozenset({
+    *ALLOWLISTED_ROOT_PYTHON_MODULES,
+    *SHIPPED_COMMON_TOP_FILES,
+    *ALLOWLISTED_MACOS_NESTED_FILES,
+})
 
 ALLOWLISTED_WINDOWS_ROOT_DIRS = frozenset({"assets", "docs", "plugins", "scripts", "src"})
-ALLOWLISTED_MACOS_ROOT_DIRS = frozenset(
-    {"assets", "docs", "plugins", "scripts", "src", "Unicorn-Viewer.app"}
-)
+ALLOWLISTED_MACOS_ROOT_DIRS = frozenset({"Unicorn-Viewer.app"})
 
 REQUIRED_MACOS_APP_FILES = frozenset(
     {
@@ -160,18 +155,11 @@ REQUIRED_MACOS_APP_FILES = frozenset(
         "Unicorn-Viewer.app/Contents/MacOS/UnicornViewer",
         "Unicorn-Viewer.app/Contents/Resources/launcher.c",
         "Unicorn-Viewer.app/Contents/_CodeSignature/CodeResources",
+        *(f"Unicorn-Viewer.app/Contents/Resources/runtime/{rel}" for rel in ALLOWLISTED_MACOS_RUNTIME_FILES),
     }
 )
 
-ALLOWLISTED_MACOS_APP_FILES = frozenset(
-    {
-        "Unicorn-Viewer.app/Contents/Info.plist",
-        "Unicorn-Viewer.app/Contents/MacOS/UnicornViewer",
-        "Unicorn-Viewer.app/Contents/Resources/launcher.c",
-        "Unicorn-Viewer.app/Contents/Resources/AppIcon.icns",
-        "Unicorn-Viewer.app/Contents/_CodeSignature/CodeResources",
-    }
-)
+ALLOWLISTED_MACOS_APP_FILES = REQUIRED_MACOS_APP_FILES | {"Unicorn-Viewer.app/Contents/Resources/AppIcon.icns"}
 
 FORBIDDEN_GNCL_PATTERNS = (
     "gpype",
@@ -280,13 +268,13 @@ def assert_clean_staged_payload(
         )
 
     allowed_root_files = (
-        ALLOWLISTED_WINDOWS_ROOT_FILES if target == "windows" else ALLOWLISTED_MACOS_ROOT_FILES
+        ALLOWLISTED_WINDOWS_ROOT_FILES if target == "windows" else frozenset()
     )
     allowed_root_dirs = (
         ALLOWLISTED_WINDOWS_ROOT_DIRS if target == "windows" else ALLOWLISTED_MACOS_ROOT_DIRS
     )
     allowed_nested_files = frozenset(
-        ALLOWLISTED_WINDOWS_NESTED_FILES if target == "windows" else ALLOWLISTED_MACOS_NESTED_FILES
+        ALLOWLISTED_WINDOWS_NESTED_FILES if target == "windows" else ()
     )
 
     offenders: list[str] = []

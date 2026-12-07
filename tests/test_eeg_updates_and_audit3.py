@@ -228,7 +228,9 @@ class UpdatesColormapAndThirdAuditTests(unittest.TestCase):
                 try:
                     notes_dlg = viewer.open_release_notes_dialog()
                     self.assertEqual(notes_dlg.state, "notes")
-                    self.assertGreaterEqual(notes_dlg.summary_layout.count(), 4)
+                    notes = eeg_updates.bundled_release_note_items(eeg_updates.installed_version())
+                    self.assertTrue(notes)
+                    self.assertEqual(notes_dlg.summary_layout.count(), min(len(notes), eeg_updates.SUMMARY_NOTE_LIMIT))
                     notes_dlg.close()
                 finally:
                     viewer.plugin_host.unmount_all()

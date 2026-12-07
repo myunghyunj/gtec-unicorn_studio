@@ -88,7 +88,7 @@ def _resolve_default_runs_root(workspace_dir: Path | str | None = None) -> Path:
     """Use `<workspace>/runs` for writable checkouts, else user Documents data directory."""
     ws = Path(workspace_dir) if workspace_dir is not None else WORKSPACE_DIR
     user_runs = Path.home() / "Documents" / "Unicorn EEG Monitor" / "runs"
-    if _is_installed_package_dir(ws) or not _is_writable_dir(ws):
+    if ws.match("*.app/Contents/Resources/runtime") or _is_installed_package_dir(ws) or not _is_writable_dir(ws):
         return user_runs
     runs_dir = ws / "runs"
     if runs_dir.exists() and not _is_writable_dir(runs_dir):

@@ -78,6 +78,16 @@ class GuidedProtocolTests(unittest.TestCase):
         return [row for row in self.adapter.freeze_protocol_snapshot()["protocol_rows"]
                 if row["record_type"] == kind]
 
+    def test_run_records_application_and_plugin_versions(self):
+        from eeg_updates import installed_version
+        from nf_doodle_plugin import PLUGIN_MANIFEST
+
+        self.start()
+        start_row = self.rows("run")[0]
+        for metadata in (start_row, start_row["source"]):
+            self.assertEqual(metadata["app_version"], installed_version())
+            self.assertEqual(metadata["plugin_version"], PLUGIN_MANIFEST["version"])
+
     def test_recorder_cancel_stale_acks_wrong_id_and_borrowed_ownership(self):
         gen = self.adapter.request_start(self.config)
         self.assertIsNone(self.adapter.request_start(self.config))

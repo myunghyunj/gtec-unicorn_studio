@@ -872,7 +872,6 @@ class DoodleJumpWorkspace(QWidget):
         metadata.update(
             guard_mode=self.guard.guard_mode, sensitivity="balanced", ptp_limit_uv=self.guard.ptp_limit_uv,
             motion_g_limit=self.guard.motion_g_limit, gyro_dps_limit=self.guard.gyro_dps_limit,
-            app_version="1.1.0", plugin_version="1.1.0",
         )
         if self.protocol.on_recording_started(
             generation, identity, owned=owned, metadata=metadata,

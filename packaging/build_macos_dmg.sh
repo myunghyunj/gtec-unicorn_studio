@@ -149,9 +149,7 @@ ALLOWLIST_FILES=(
   "docs/THIRD_PARTY_NOTICES.md"
   "docs/USER_GUIDE.md"
   # macOS launcher & setup scripts
-  "Unicorn-Viewer.command"
   "scripts/setup_macos.command"
-  "scripts/build_macos_app.sh"
   # Assets, documentation preview screenshots & built-in plugins
   "assets/logo.png"
   "docs/previews/doodle-guided-demo.png"
@@ -197,7 +195,6 @@ validate_macos_inputs() {
   local src_app="$src_root/Unicorn-Viewer.app"
   for rel in \
     "Contents/Info.plist" \
-    "Contents/MacOS/UnicornViewer" \
     "Contents/Resources/launcher.c"
   do
     if [[ ! -f "$src_app/$rel" ]]; then
@@ -246,21 +243,21 @@ stage_macos_payload() {
   mkdir -p "$temp_bundle"
 
   {
+    local dst_app="$temp_bundle/Unicorn-Viewer.app"
+    local runtime="$dst_app/Contents/Resources/runtime"
     local rel src dst
     for rel in "${ALLOWLIST_FILES[@]}"; do
       src="$src_root/$rel"
-      dst="$temp_bundle/$rel"
+      dst="$runtime/$rel"
       mkdir -p "$(dirname "$dst")"
       cp -p "$src" "$dst"
     done
 
     # Stage ONLY allowlisted files inside Unicorn-Viewer.app
     local src_app="$src_root/Unicorn-Viewer.app"
-    local dst_app="$temp_bundle/Unicorn-Viewer.app"
     mkdir -p "$dst_app/Contents/MacOS" "$dst_app/Contents/Resources"
     for rel in \
       "Contents/Info.plist" \
-      "Contents/MacOS/UnicornViewer" \
       "Contents/Resources/launcher.c"
     do
       cp -p "$src_app/$rel" "$dst_app/$rel"
@@ -269,17 +266,10 @@ stage_macos_payload() {
       cp -p "$src_app/Contents/Resources/AppIcon.icns" "$dst_app/Contents/Resources/AppIcon.icns"
     fi
 
-    if command -v cc >/dev/null 2>&1; then
-      cc -arch "$ARCH" -mmacosx-version-min="$MIN_MACOS" -Os \
-        "$dst_app/Contents/Resources/launcher.c" \
-        -o "$dst_app/Contents/MacOS/UnicornViewer"
-    fi
-
-    chmod +x \
-      "$temp_bundle/Unicorn-Viewer.command" \
-      "$temp_bundle/scripts/setup_macos.command" \
-      "$temp_bundle/scripts/build_macos_app.sh" \
-      "$dst_app/Contents/MacOS/UnicornViewer"
+    cc -arch "$ARCH" -mmacosx-version-min="$MIN_MACOS" -Os -DUNICORN_PACKAGED \
+      "$dst_app/Contents/Resources/launcher.c" \
+      -o "$dst_app/Contents/MacOS/UnicornViewer"
+    chmod +x "$runtime/scripts/setup_macos.command" "$dst_app/Contents/MacOS/UnicornViewer"
 
     xattr -cr "$dst_app" 2>/dev/null || true
     for version_key in CFBundleVersion CFBundleShortVersionString; do
@@ -336,9 +326,8 @@ cleanup() { rm -rf "$BUILD_ROOT"; }
 trap cleanup EXIT
 
 STAGE_ROOT="$BUILD_ROOT/volume"
-BUNDLE_ROOT="$STAGE_ROOT/Unicorn Viewer"
 mkdir -p "$OUT_DIR" "$STAGE_ROOT"
-stage_macos_payload "$SOURCE_ROOT" "$BUNDLE_ROOT"
+stage_macos_payload "$SOURCE_ROOT" "$STAGE_ROOT"
 
 volume_name="Unicorn Viewer ${VERSION}"
 image="$BUILD_ROOT/$DMG_NAME"

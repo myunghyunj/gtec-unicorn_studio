@@ -303,8 +303,8 @@ def create_plugin(**_kwargs):
                 validate_release_ref(ref, name, canonical)
 
         plugin = json.loads((REPO_ROOT / "plugins/doodle_jump/plugin.json").read_text(encoding="utf-8"))
-        for manifest in (plugin, PLUGIN_MANIFEST, facade_manifest):
-            self.assertEqual(manifest["version"], version)
+        for manifest in (PLUGIN_MANIFEST, facade_manifest):
+            self.assertEqual(manifest["version"], plugin["version"])
             self.assertEqual(manifest["description"], plugin["description"])
         self.assertIn(version, BUNDLED_RELEASE_NOTES)
         with (REPO_ROOT / "Unicorn-Viewer.app/Contents/Info.plist").open("rb") as stream:
@@ -479,20 +479,26 @@ def create_plugin(**_kwargs):
                     0,
                     f"macOS DMG staging failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
                 )
+                app = mac_stage / "Unicorn-Viewer.app"
+                self.assertEqual(list(mac_stage.iterdir()), [app])
+                payload = app / "Contents" / "Resources" / "runtime"
                 for sentinel in sentinels:
                     self.assertFalse(
-                        (mac_stage / sentinel).exists(),
+                        (payload / sentinel).exists(),
                         f"macOS DMG staging leaked sentinel {sentinel}",
                     )
-                self.assertTrue((mac_stage / "view_eeg.py").is_file())
-                self.assertTrue((mac_stage / "Unicorn-Viewer.command").is_file())
-                self.assertTrue((mac_stage / "Unicorn-Viewer.app" / "Contents" / "MacOS" / "UnicornViewer").is_file())
+                self.assertTrue((payload / "view_eeg.py").is_file())
+                self.assertTrue((payload / "scripts/setup_macos.command").is_file())
+                self.assertTrue((payload / "plugins/doodle_jump/plugin.json").is_file())
+                self.assertTrue((app / "Contents/MacOS/UnicornViewer").is_file())
                 build_win.assert_clean_staged_payload(mac_stage, target="macos")
 
-                bad_mac = mac_stage / "private.gteg"
-                bad_mac.write_bytes(b"BAD")
-                with self.assertRaises(RuntimeError):
-                    build_win.assert_clean_staged_payload(mac_stage, target="macos")
+                for bad_mac in (payload / "private.gteg", mac_stage / "view_eeg.py"):
+                    with self.subTest(bad_mac=bad_mac):
+                        bad_mac.write_bytes(b"BAD")
+                        with self.assertRaises(RuntimeError):
+                            build_win.assert_clean_staged_payload(mac_stage, target="macos")
+                        bad_mac.unlink()
 
     def test_windows_installer_non_destructive_nsis_failure_and_python310_version(self) -> None:
         spec = importlib.util.spec_from_file_location(
@@ -739,6 +745,9 @@ def create_plugin(**_kwargs):
                 import unicorn_hardware_check as uhc
 
                 expected_user_runs = Path.home() / "Documents" / "Unicorn EEG Monitor" / "runs"
+                bundle = Path(td) / "My EEG Viewer.app" / "Contents" / "Resources" / "runtime"
+                bundle.mkdir(parents=True)
+                self.assertEqual(uhc._resolve_default_runs_root(bundle), expected_user_runs)
                 if os.name != "nt":
                     self.assertEqual(uhc._resolve_default_runs_root(ro_dir), expected_user_runs)
                 fake_site = Path(td) / "lib" / "python3.12" / "site-packages"

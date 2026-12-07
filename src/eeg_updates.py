@@ -60,6 +60,10 @@ _ASSET = re.compile(
 _DEFAULT_URLOPEN = urllib.request.urlopen
 
 BUNDLED_RELEASE_NOTES: dict[str, str] = {
+    "1.1.1": """
+- **macOS installation**. Drag Unicorn-Viewer.app from the disk image to Applications and open it. The app includes the viewer code and plugins.
+- **First launch**. The app sets up Python dependencies in your user account. Internet access is required the first time.
+""".strip(),
     "1.1.0": """
 - **Guided Demo**. Record an eyes-open baseline, three character OFF/ON pairs, fixed-platform practice and a timed Doodle game.
 - **Personal calibration**. Clean recorded windows establish baseline and target. A failed calibration can be retried. Fresh posterior alpha sets jump boost during practice and play.

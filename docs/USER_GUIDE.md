@@ -57,8 +57,9 @@ For the four-stage recorded Doodle workflow, see the [Guided Demo operator guide
 
 ### macOS (Apple Silicon, macOS 14+, Python 3.10–3.14)
 
-- **Release `.dmg`:** Drag the entire **Unicorn Viewer** folder to writable storage (such as `Applications` or a local folder) before running `scripts/setup_macos.command` on first launch. Because releases are ad-hoc signed, use **right-click → Open** or run `xattr -dr com.apple.quarantine "/path/to/Unicorn Viewer"`.
-- **Live headset:** Turn on the headset, close other apps using it, grant Bluetooth permission, and run `./Unicorn-Viewer.command` (pass `--serial UN-XXXX.XX.XX` if multiple units are nearby).
+- **Install from the DMG (v1.1.1 and later).** Drag **Unicorn-Viewer.app** to Applications, eject the disk image, and double-click the app. First launch needs an internet connection and either uv or a supported Python installation (Python 3.12 recommended). Later launches reuse the environment in your user Library. If setup fails, see `~/Library/Application Support/Unicorn Viewer/setup.log`.
+- **Upgrading from v1.1.0.** If you see “Keep this launcher in the project folder,” install the v1.1.1 app as described above. You can keep the old folder and open existing `.gteg` recordings in the new viewer.
+- **Live headset.** Turn on the headset, close other apps using it, open Unicorn Viewer, and grant Bluetooth permission when prompted. To select a particular unit, run `open -a /Applications/Unicorn-Viewer.app --args --serial UN-XXXX.XX.XX` with the app closed.
 - **Local `.app` & `.dmg` build:** Run `./scripts/build_macos_app.sh` (`open Unicorn-Viewer.app`) or package a GNCL-compliant `.dmg` with `./packaging/build_macos_dmg.sh`. If `codesign` reports Finder xattrs inside a synced Desktop folder, build from an unsynced folder ([Apple QA1940](https://developer.apple.com/library/archive/qa/qa1940/_index.html)).
 
 ### Windows (64-bit Windows 10/11, Python 3.10–3.14)

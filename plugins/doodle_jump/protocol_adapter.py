@@ -10,6 +10,9 @@ import time
 from typing import Any
 from uuid import uuid4
 
+from eeg_updates import installed_version
+from nf_doodle_plugin import PLUGIN_MANIFEST
+
 if __package__:
     from .protocol_core import (
         AlphaWindow, AnnotatedWindow, CalibrationRejected, CalibrationSummary, PhaseSpan,
@@ -220,13 +223,13 @@ class GuidedProtocolAdapter:
         now = self.clock()
         self.recording_identity, self.owned_recording = identity, bool(owned)
         self.attached = True
-        self._metadata = dict(config=asdict(self.config), source=deepcopy(metadata),
+        versions = {"app_version": installed_version(), "plugin_version": PLUGIN_MANIFEST["version"]}
+        self._metadata = dict(config=asdict(self.config), source={**deepcopy(metadata), **versions},
                               attachment_s=now, attachment_recorded_sample=recorded_sample,
                               run_start_mono_s=now, capture_complete=True,
                               coverage_start_mono_s=now, coverage_start_recorded_sample=recorded_sample,
                               unavailable_intervals=[],
-                              owned_recording=self.owned_recording, sensitivity="balanced",
-                              app_version="1.1.0", plugin_version="1.1.0")
+                              owned_recording=self.owned_recording, sensitivity="balanced", **versions)
         self._emit("run", event="start", **self._metadata)
         self._request_step(0, now)
         return True

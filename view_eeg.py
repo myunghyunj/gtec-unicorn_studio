@@ -520,8 +520,12 @@ def restart_viewer(argv):
         if any(" " in str(part) for part in (sys.executable, *argv)):
             subprocess.Popen([sys.executable, *argv])
             raise SystemExit(0)
-    launcher = (Path(__file__).resolve().parent / "Unicorn-Viewer.app" /
-                "Contents" / "MacOS" / "UnicornViewer")
+    project = Path(__file__).resolve().parent
+    if project.match("*.app/Contents/Resources/runtime"):
+        contents = project.parents[1]
+    else:
+        contents = project / "Unicorn-Viewer.app" / "Contents"
+    launcher = contents / "MacOS" / "UnicornViewer"
     if sys._xoptions.get("unicorn_viewer_bundle") == str(launcher) and launcher.is_file():
         os.execv(launcher, [str(launcher), *argv[1:]])
     os.execv(sys.executable, [sys.executable, *argv])
