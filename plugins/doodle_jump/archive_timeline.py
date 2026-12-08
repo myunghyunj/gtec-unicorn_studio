@@ -6,6 +6,7 @@ import bisect
 import copy
 import math
 from pathlib import Path
+import re
 import sys
 import threading
 from typing import Any, Callable, Iterator, Optional
@@ -31,6 +32,7 @@ from eeg_nf_dsp import (
     MIN_AC_FILTER_SAMPLES,
     VALID_GUARD_MODES,
     AlphaEstimate,
+    ArtifactStatus,
     PosteriorAlphaTracker,
     _is_contiguous_counter,
 )
@@ -38,7 +40,7 @@ from gteg_format import ALPHA_10HZ_COLUMNS, GtegSession
 from nf_doodle_replay import resolve_gteg_channel_layout
 
 if __package__:
-    from .engine import ALPHA_UPDRAFT_THRESHOLD, SENSITIVITY_PRESETS, WORLD_WIDTH, DoodleJumpEngine
+    from .engine import ALPHA_UPDRAFT_THRESHOLD, GRAVITY, SENSITIVITY_PRESETS, WORLD_WIDTH, DoodleJumpEngine
     from .protocol import (
         ANCHOR_LOW_RADIUS,
         ChronologicalRunStore,
@@ -50,7 +52,7 @@ if __package__:
     from .session_tape import enrich_gteg_with_game_session
     from .spectrogram_buffer import ArchiveStftCache, DEFAULT_SPAN_S, SpectrogramSnapshot
 else:
-    from engine import ALPHA_UPDRAFT_THRESHOLD, SENSITIVITY_PRESETS, WORLD_WIDTH, DoodleJumpEngine  # type: ignore[no-redef]
+    from engine import ALPHA_UPDRAFT_THRESHOLD, GRAVITY, SENSITIVITY_PRESETS, WORLD_WIDTH, DoodleJumpEngine  # type: ignore[no-redef]
     from protocol import (  # type: ignore[no-redef]
         ANCHOR_LOW_RADIUS,
         ChronologicalRunStore,
@@ -158,6 +160,12 @@ class _ArchiveTimeline:
 
         game_meta = session.manifest.get("game") or {}
         cal_meta = game_meta.get("calibration") or {}
+        has_explicit_base = bool(
+            cal_meta.get("baseline_median_uv2") or game_meta.get("baseline_uv2")
+        )
+        has_explicit_target = bool(
+            cal_meta.get("target_uv2") or game_meta.get("target_uv2")
+        )
         self.base_uv2: float = _finite_pos(
             cal_meta.get("baseline_median_uv2") or game_meta.get("baseline_uv2"),
             DEFAULT_BASELINE_UV2,
@@ -166,6 +174,30 @@ class _ArchiveTimeline:
             cal_meta.get("target_uv2") or game_meta.get("target_uv2"),
             self.base_uv2 * 1.25,
         )
+        if not has_explicit_base:
+            # Recover calibrated baseline/target from BDF+/EDF+ TAL event annotations when available
+            for ev in session.events:
+                ph = str(ev.get("phase") or "")
+                det = str(ev.get("detail") or "")
+                if ph == "CALIBRATION_END" and det:
+                    m_b = re.search(r"\bbaseline=([0-9]+(?:\.[0-9]+)?)", det)
+                    m_t = re.search(r"\btarget=([0-9]+(?:\.[0-9]+)?)", det)
+                    if m_b:
+                        self.base_uv2 = _finite_pos(float(m_b.group(1)), self.base_uv2)
+                        has_explicit_base = True
+                        if m_t:
+                            self.target_uv2 = _finite_pos(float(m_t.group(1)), self.base_uv2 * 1.25)
+                            has_explicit_target = True
+                        elif not has_explicit_target:
+                            self.target_uv2 = self.base_uv2 * 1.25
+                        break
+                elif ph == "ROUND_START" and det and not has_explicit_base:
+                    m_rb = re.search(r"\bbaseline_uv2=([0-9]+(?:\.[0-9]+)?)", det)
+                    if m_rb:
+                        self.base_uv2 = _finite_pos(float(m_rb.group(1)), self.base_uv2)
+                        has_explicit_base = True
+                        if not has_explicit_target:
+                            self.target_uv2 = self.base_uv2 * 1.25
         ch_mode = str(game_meta.get("channel_mode") or default_channel_mode or "oz")
         self.channel_mode: str = ch_mode if ch_mode in ("oz", "posterior_mean") else "oz"
         g_mode = str(game_meta.get("guard_mode") or default_guard_mode or "dry_cap")
@@ -328,14 +360,106 @@ class _ArchiveTimeline:
         self.alpha_monos: list[float] = [est.window_end_mono_s for est in self.alpha_ests]
         self._has_recorded_game_state: bool = bool(session.game_state)
 
-        # 3. Build sorted game_state snapshots (or synthesize preview states when absent)
+        # For imported non-.gteg files (.bdf/.edf/.csv) without explicit calibration metadata,
+        # scale the concentric target ring to the recording's own resting posterior alpha distribution.
+        if (
+            not self._has_recorded_game_state
+            and not has_explicit_base
+            and bool(session.manifest.get("imported_from_format"))
+            and len(self.alpha_ests) >= 3
+        ):
+            sample_vals = [
+                float(e.oz_uv2 if self.channel_mode == "oz" else e.composite_uv2)
+                for e in self.alpha_ests[:200]
+            ]
+            finite_alpha = [v for v in sample_vals if math.isfinite(v) and v > 0.0]
+            if len(finite_alpha) >= 3:
+                arr_a = np.asarray(finite_alpha, dtype=np.float64)
+                med_a = float(max(0.5, np.median(arr_a)))
+                q25_a, q75_a = np.percentile(arr_a, [25.0, 75.0])
+                iqr_a = float(max(0.0, q75_a - q25_a))
+                self.base_uv2 = med_a
+                self.target_uv2 = float(med_a + max(0.5 * iqr_a, 0.25 * med_a))
+
+        # 3. Reconstruct chronological Without-Aid / With-Aid run log & active trial intervals first
+        proto_payload = game_meta.get("protocol_runs") if isinstance(game_meta, dict) else None
+        self.protocol_run_store: ChronologicalRunStore = ChronologicalRunStore.from_manifest_payload(
+            proto_payload if isinstance(proto_payload, dict) else None
+        )
+        self._aid_trial_intervals: list[tuple[float, float, str, str, str, int]] = []
+        open_aid_trial: Optional[tuple[float, str, str, str, int]] = None
+        for ev in session.events:
+            phase = str(ev.get("phase") or "")
+            ev_m = ev.get("mono_s")
+            if not isinstance(ev_m, (int, float)) or not math.isfinite(ev_m):
+                continue
+            ev_mono = float(ev_m)
+            if phase == "AID_TRIAL_START":
+                cond_raw = str(ev.get("trial_condition") or ev.get("condition") or "").strip().lower()
+                cond = "without_aid" if "without" in cond_raw else "with_aid"
+                btn_lbl = str(ev.get("button_label") or ("Without Aid" if cond == "without_aid" else "With Aid"))
+                pid = str(ev.get("participant_id") or "P1")
+                att = int(ev.get("condition_attempt") or 1)
+                if open_aid_trial is not None:
+                    s0, c0, b0, p0, a0 = open_aid_trial
+                    self._aid_trial_intervals.append((s0, ev_mono, c0, b0, p0, a0))
+                open_aid_trial = (ev_mono, cond, btn_lbl, pid, att)
+            elif phase in ("AID_TRIAL_COMPLETE", "AID_TRIAL_ABORT"):
+                if open_aid_trial is not None:
+                    s0, c0, b0, p0, a0 = open_aid_trial
+                    open_aid_trial = None
+                    self._aid_trial_intervals.append((s0, max(s0, ev_mono), c0, b0, p0, a0))
+                if phase == "AID_TRIAL_COMPLETE" and not proto_payload:
+                    cond_raw = str(ev.get("trial_condition") or ev.get("condition") or "").strip().lower()
+                    cond = "without_aid" if "without" in cond_raw else "with_aid"
+                    self.protocol_run_store.record_completed_run(
+                        condition=cond,
+                        participant_id=str(ev.get("participant_id") or "P1"),
+                        distance_m=float(ev.get("distance_m") or 0.0),
+                        duration_active_s=60.0,
+                        in_zone_pct=float(ev.get("in_zone_pct") or 0.0),
+                        boost_pulse_count=int(ev.get("boost_pulse_count") or 0),
+                        completed_mono_s=ev_mono,
+                        completed_utc_iso=str(ev.get("wall_utc_iso") or ""),
+                    )
+            elif phase.startswith("Run ") and not proto_payload and not self.protocol_run_store.runs:
+                # Reconstruct run summary from BDF+/EDF+ `Run With Aid #1 participant=P1 distance=42.5m` TAL
+                m_run = re.match(
+                    r"^Run\s+(Without Aid|With Aid)(?:\s+#(\d+))?(?:\s+participant=([^\s]+))?(?:\s+distance=([0-9.]+)m)?",
+                    phase,
+                )
+                if m_run:
+                    cond_r = "without_aid" if m_run.group(1) == "Without Aid" else "with_aid"
+                    att_r = int(m_run.group(2) or 1)
+                    pid_r = m_run.group(3) or "P1"
+                    dist_r = float(m_run.group(4) or 0.0)
+                    dur_r = float(ev.get("duration_s") or 60.0)
+                    if not any(abs(iv[0] - ev_mono) < 0.25 for iv in self._aid_trial_intervals):
+                        self._aid_trial_intervals.append(
+                            (ev_mono, ev_mono + max(1.0, dur_r), cond_r, m_run.group(1), pid_r, att_r)
+                        )
+                    self.protocol_run_store.record_completed_run(
+                        condition=cond_r,
+                        participant_id=pid_r,
+                        distance_m=dist_r,
+                        duration_active_s=max(1.0, dur_r),
+                        in_zone_pct=0.0,
+                        boost_pulse_count=0,
+                        completed_mono_s=ev_mono + max(0.0, dur_r),
+                        completed_utc_iso=str(ev.get("wall_utc_iso") or ""),
+                    )
+        if open_aid_trial is not None:
+            s0, c0, b0, p0, a0 = open_aid_trial
+            self._aid_trial_intervals.append((s0, self.start_mono_s + self.duration_s + 1.0, c0, b0, p0, a0))
+
+        # 4. Build sorted game_state snapshots (or synthesize active hands-free gameplay when absent, e.g. .BDF)
         self.states: list[dict[str, Any]] = []
         if session.game_state:
             self.states = sorted(
                 (dict(s) for s in session.game_state if isinstance(s, dict)),
                 key=lambda d: _safe_mono(d, self.start_mono_s),
             )
-        else:
+        elif self.alpha_ests:
             preview_engine = DoodleJumpEngine(
                 seed=2026,
                 baseline_uv2=self.base_uv2,
@@ -343,9 +467,84 @@ class _ArchiveTimeline:
                 channel_mode=self.channel_mode,
                 sensitivity=self.sensitivity,
             )
-            for est in self.alpha_ests:
-                preview_engine.apply_alpha_estimate(est)
-                self.states.append(preview_engine.snapshot(est.window_end_mono_s))
+            dt_step = 0.05  # 20 Hz deterministic replay snapshots matching GameSessionTape
+            m_start = float(self.alpha_ests[0].window_end_mono_s)
+            m_end = max(
+                float(self.alpha_ests[-1].window_end_mono_s),
+                self.start_mono_s + self.duration_s,
+            )
+            est_cursor = 0
+            n_ests = len(self.alpha_ests)
+            active_iv_idx: Optional[int] = None
+            game_over_since: Optional[float] = None
+            m_cur = m_start
+            max_synth_steps = max(200, int(math.ceil((m_end - m_start) / dt_step)) + 4)
+            step_i = 0
+            while m_cur <= m_end + 1e-6 and step_i < max_synth_steps:
+                while est_cursor < n_ests and self.alpha_ests[est_cursor].window_end_mono_s <= m_cur + 1e-9:
+                    preview_engine.apply_alpha_estimate(self.alpha_ests[est_cursor])
+                    est_cursor += 1
+
+                # Match active Without-Aid / With-Aid interval if present, otherwise auto-run free neurofeedback climb
+                matched_iv: Optional[int] = None
+                for iv_i, (iv_s, iv_e, *_rest) in enumerate(self._aid_trial_intervals):
+                    if iv_s <= m_cur < iv_e:
+                        matched_iv = iv_i
+                        break
+                if matched_iv is not None and matched_iv != active_iv_idx:
+                    iv_s, iv_e, iv_c, _iv_b, iv_p, iv_a = self._aid_trial_intervals[matched_iv]
+                    preview_engine.start_aid_trial(
+                        iv_c,
+                        participant_id=iv_p,
+                        condition_attempt=iv_a,
+                        press_index=matched_iv + 1,
+                        duration_s=max(1.0, iv_e - iv_s),
+                        mono_s=m_cur,
+                    )
+                    active_iv_idx = matched_iv
+                    game_over_since = None
+                elif matched_iv is None:
+                    if active_iv_idx is not None:
+                        active_iv_idx = None
+                    if preview_engine.state == "idle":
+                        preview_engine.start_round(mono_s=m_cur)
+                        game_over_since = None
+                    elif preview_engine.state in ("game_over", "trial_complete"):
+                        if game_over_since is None:
+                            game_over_since = m_cur
+                        elif (m_cur - game_over_since) >= 0.75:
+                            preview_engine.start_round(mono_s=m_cur)
+                            game_over_since = None
+
+                s_idx_cur = self.sample_index_at(m_cur)
+                sig_ok_cur = True if (s_idx_cur <= 0 or self.n_samples <= 0) else bool(self.row_signal_ok[min(self.n_samples - 1, s_idx_cur - 1)])
+                if sig_ok_cur != preview_engine.signal_ok:
+                    preview_engine.apply_signal_status(
+                        ArtifactStatus(
+                            signal_ok=sig_ok_cur,
+                            reason="" if sig_ok_cur else "Invalid or missing EEG scan",
+                            category="ok" if sig_ok_cur else "dropout",
+                            posterior_ptp_uv=None,
+                            accel_mag_g=None,
+                            gyro_mag_dps=None,
+                            tilt_deg=0.0,
+                            tilt_steer=0.0,
+                            neutral_calibrated=False,
+                            mono_s=m_cur,
+                            raw_ptp_uv=None,
+                            guard_mode=self.guard_mode,
+                        ),
+                        m_cur,
+                    )
+
+                if step_i > 0 and preview_engine.state == "playing":
+                    steer = preview_engine._aid_trial_auto_steer(GRAVITY)
+                    preview_engine.step(dt_step, key_steer=steer, use_tilt=False, mono_s=m_cur)
+
+                self.states.append(preview_engine.snapshot(m_cur))
+                m_cur += dt_step
+                step_i += 1
+
         if not self.states:
             self.states = [
                 DoodleJumpEngine(
@@ -360,7 +559,7 @@ class _ArchiveTimeline:
             _safe_mono(s, self.start_mono_s) for s in self.states
         ]
 
-        # 4. Reconstruct calibration intervals from manifest["game"]["calibration"], events, and state=="calibrating"
+        # 5. Reconstruct calibration intervals from manifest["game"]["calibration"], events, and state=="calibrating"
         self.cal_intervals: list[tuple[float, float, float, float, str]] = []
         if (
             isinstance(cal_meta, dict)
@@ -423,51 +622,6 @@ class _ArchiveTimeline:
         self._warmup_template["signal_ok"] = True
         self._warmup_template["pause_reason"] = ""
         self._warmup_template["guard_mode"] = self.guard_mode
-
-        # 5. Reconstruct chronological Without-Aid / With-Aid run log & active trial intervals
-        proto_payload = game_meta.get("protocol_runs") if isinstance(game_meta, dict) else None
-        self.protocol_run_store: ChronologicalRunStore = ChronologicalRunStore.from_manifest_payload(
-            proto_payload if isinstance(proto_payload, dict) else None
-        )
-        self._aid_trial_intervals: list[tuple[float, float, str, str, str, int]] = []
-        open_aid_trial: Optional[tuple[float, str, str, str, int]] = None
-        for ev in session.events:
-            phase = str(ev.get("phase") or "")
-            ev_m = ev.get("mono_s")
-            if not isinstance(ev_m, (int, float)) or not math.isfinite(ev_m):
-                continue
-            ev_mono = float(ev_m)
-            if phase == "AID_TRIAL_START":
-                cond_raw = str(ev.get("trial_condition") or ev.get("condition") or "").strip().lower()
-                cond = "without_aid" if "without" in cond_raw else "with_aid"
-                btn_lbl = str(ev.get("button_label") or ("Without Aid" if cond == "without_aid" else "With Aid"))
-                pid = str(ev.get("participant_id") or "P1")
-                att = int(ev.get("condition_attempt") or 1)
-                if open_aid_trial is not None:
-                    s0, c0, b0, p0, a0 = open_aid_trial
-                    self._aid_trial_intervals.append((s0, ev_mono, c0, b0, p0, a0))
-                open_aid_trial = (ev_mono, cond, btn_lbl, pid, att)
-            elif phase in ("AID_TRIAL_COMPLETE", "AID_TRIAL_ABORT"):
-                if open_aid_trial is not None:
-                    s0, c0, b0, p0, a0 = open_aid_trial
-                    open_aid_trial = None
-                    self._aid_trial_intervals.append((s0, max(s0, ev_mono), c0, b0, p0, a0))
-                if phase == "AID_TRIAL_COMPLETE" and not proto_payload:
-                    cond_raw = str(ev.get("trial_condition") or ev.get("condition") or "").strip().lower()
-                    cond = "without_aid" if "without" in cond_raw else "with_aid"
-                    self.protocol_run_store.record_completed_run(
-                        condition=cond,
-                        participant_id=str(ev.get("participant_id") or "P1"),
-                        distance_m=float(ev.get("distance_m") or 0.0),
-                        duration_active_s=60.0,
-                        in_zone_pct=float(ev.get("in_zone_pct") or 0.0),
-                        boost_pulse_count=int(ev.get("boost_pulse_count") or 0),
-                        completed_mono_s=ev_mono,
-                        completed_utc_iso=str(ev.get("wall_utc_iso") or ""),
-                    )
-        if open_aid_trial is not None:
-            s0, c0, b0, p0, a0 = open_aid_trial
-            self._aid_trial_intervals.append((s0, self.start_mono_s + self.duration_s + 1.0, c0, b0, p0, a0))
 
         # 6. Precompute gap-honest 10 Hz STFT spectrogram cache & boost pulse intervals
         if self.n_samples > 0:

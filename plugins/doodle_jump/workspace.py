@@ -21,7 +21,7 @@ if __package__:
     from .hud_widgets import (
         PosteriorAlphaHud, PulseSpectrogramWidget, REPLAY_BADGE_TEXT, WORKSPACE_DIR,
         _DockedGlassSurface, _plugin_stylesheet, populate_controls_card,
-        populate_replay_bar, populate_runs_card,
+        populate_replay_bar, populate_runs_card, replay_badge_text_for, replay_status_text_for,
     )
     from .protocol import (
         ChronologicalRunStore, DoodleRunRecord, TRIAL_DURATION_S, VALID_TRIAL_CONDITIONS,
@@ -36,7 +36,7 @@ else:
     from hud_widgets import (  # type: ignore[no-redef]
         PosteriorAlphaHud, PulseSpectrogramWidget, REPLAY_BADGE_TEXT, WORKSPACE_DIR,
         _DockedGlassSurface, _plugin_stylesheet, populate_controls_card,
-        populate_replay_bar, populate_runs_card,
+        populate_replay_bar, populate_runs_card, replay_badge_text_for, replay_status_text_for,
     )
     from protocol import (  # type: ignore[no-redef]
         ChronologicalRunStore, DoodleRunRecord, TRIAL_DURATION_S, VALID_TRIAL_CONDITIONS,
@@ -53,6 +53,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget,
 )
 
+from eeg_gteg_import import IMPORT_RECORDING_FILTER
 from eeg_materials import material_palette, material_tokens
 from eeg_nf_dsp import (
     CALIBRATION_DURATION_S, DEFAULT_BASELINE_UV2, VALID_GUARD_MODES, AlphaEstimate,
@@ -68,6 +69,22 @@ if __package__:
 else:
     from engine import VALID_SENSITIVITY_PRESETS, DoodleJumpEngine  # type: ignore[no-redef]
     from session_tape import GameSessionTape, enrich_gteg_with_game_session  # type: ignore[no-redef]
+
+
+def _load_doodle_recording_session(path: Path | str) -> GtegSession:
+    """Load `.gteg` (with strict SHA-256 check) or `.bdf`/`.edf`/`.csv` into a 250 Hz `GtegSession`."""
+    src = Path(path).expanduser()
+    if src.suffix.lower() == ".gteg":
+        return read_gteg(src, verify_checksums=True)
+    from gteg_export import load_any_recording_session
+
+    session, _ = load_any_recording_session(
+        src,
+        default_sample_rate_hz=250.0,
+        target_sample_rate_hz=250.0,
+        verify_checksums=True,
+    )
+    return session
 
 
 class DoodleJumpWorkspace(QWidget):
@@ -599,20 +616,38 @@ class DoodleJumpWorkspace(QWidget):
             return "replay"
         return "idle"
 
+    def _current_replay_imported_format(self) -> Optional[str]:
+        sess = self._replay_session
+        if sess is not None and isinstance(sess.manifest, dict):
+            imp = sess.manifest.get("imported_from_format")
+            if isinstance(imp, str) and imp.strip():
+                return imp.strip().lower()
+        return None
+
+    def _current_replay_badge_text(self) -> str:
+        return replay_badge_text_for(
+            self._replay_archive_path,
+            imported_format=self._current_replay_imported_format(),
+        )
+
     def _sync_record_state_ui(self, *, force_style: bool = False) -> None:
         state = self._compute_recording_state()
+        rep_status = replay_status_text_for(
+            self._replay_archive_path,
+            imported_format=self._current_replay_imported_format(),
+        )
         labels = {
             "saving": "Saving .gteg…",
             "save_failed": "Save failed · Retry in top bar",
             "recording": "● Recording .gteg",
-            "replay": "Replay (.gteg)",
+            "replay": rep_status,
             "idle": "Record via top bar ●",
         }
         tips = {
             "saving": "Finalizing and enriching .gteg archive…",
             "save_failed": "Save failed — click the top-bar Record EEG button to choose a new destination.",
             "recording": "Recording .gteg EEG, 8–12 Hz spectrogram, and Target Alpha Bandpower gameplay.",
-            "replay": "Viewing recorded .gteg replay (live recording disabled).",
+            "replay": f"Viewing recorded replay ({rep_status}; live recording disabled).",
             "idle": "Recording is controlled via the top-bar Record EEG button.",
         }
         text = labels[state]
@@ -1231,12 +1266,23 @@ class DoodleJumpWorkspace(QWidget):
             last_p = getattr(owner, "last_enriched_gteg", None) if owner is not None else None
             if isinstance(last_p, Path) and last_p.is_file():
                 return last_p
+        viewer = self._resolve_host_viewer()
+        if viewer is not None:
+            importer = getattr(viewer, "gteg_importer", None)
+            imp_p = getattr(importer, "current_path", None) if importer is not None else None
+            if isinstance(imp_p, Path) and imp_p.is_file():
+                return imp_p
+            rec_ctrl = getattr(viewer, "recording", None)
+            recorder = getattr(rec_ctrl, "recorder", None) if rec_ctrl is not None else None
+            rec_p = getattr(recorder, "path", None) if recorder is not None else None
+            if isinstance(rec_p, Path) and rec_p.is_file():
+                return rec_p
         return None
 
     def replay_gteg_session(self, gteg_path: Path | str) -> bool:
-        """Start synchronized `.gteg` EEG + `8–12 Hz` spectrogram + Target Alpha Bandpower gameplay replay."""
+        """Start synchronized EEG (`.bdf`, `.edf`, `.gteg`, `.csv`) + `8–12 Hz` spectrogram + gameplay replay."""
         if self._is_host_recording_busy():
-            raise RuntimeError("Cannot load .gteg replay while a recording is active or saving.")
+            raise RuntimeError("Cannot load replay while a recording is active or saving.")
         target = Path(gteg_path).expanduser().resolve()
         viewer = self._resolve_host_viewer()
         importer = getattr(viewer, "gteg_importer", None) if viewer is not None else None
@@ -1251,22 +1297,22 @@ class DoodleJumpWorkspace(QWidget):
 
     def _open_replay_dialog(self) -> None:
         if self._is_host_recording_busy():
-            self.status_note.setText("Stop and save the active recording before loading a .gteg replay.")
+            self.status_note.setText("Stop and save the active recording before loading a replay.")
             return
         recent = self._default_recent_gteg_path()
         init_dir = str(recent) if recent is not None else str(WORKSPACE_DIR)
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Open Recorded .gteg Session for Replay",
+            "Open Recorded EEG Session for Replay",
             init_dir,
-            "Unicorn EEG Archive (*.gteg)",
+            IMPORT_RECORDING_FILTER,
         )
         if not path or self._is_host_recording_busy():
             return
         try:
             self.replay_gteg_session(Path(path))
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "Could not load .gteg replay", str(exc))
+            QMessageBox.warning(self, "Could not load replay", str(exc))
 
     def render_replay_video_mp4(
         self,
@@ -1278,10 +1324,10 @@ class DoodleJumpWorkspace(QWidget):
         background: bool = False,
         open_after: bool = False,
     ) -> Optional[dict[str, Any]]:
-        """Render `.mp4` video of `.gteg` + `8–12 Hz` spectrogram + Target Alpha Bandpower gameplay."""
+        """Render `.mp4` video of `.bdf`/`.edf`/`.gteg`/`.csv` + `8–12 Hz` spectrogram + gameplay."""
         src = Path(gteg_path).expanduser().resolve()
         if not src.is_file():
-            raise FileNotFoundError(f".gteg file not found: {src}")
+            raise FileNotFoundError(f"Recording file not found: {src}")
         dst = (
             Path(out_mp4).expanduser().resolve()
             if out_mp4 is not None
@@ -1355,9 +1401,9 @@ class DoodleJumpWorkspace(QWidget):
         if src is None:
             picked_src, _ = QFileDialog.getOpenFileName(
                 self,
-                "Select Recorded .gteg Session to Render Gameplay Video",
+                "Select Recorded EEG Session to Render Gameplay Video",
                 str(WORKSPACE_DIR),
-                "Unicorn EEG Archive (*.gteg)",
+                IMPORT_RECORDING_FILTER,
             )
             if not picked_src:
                 return
@@ -1401,7 +1447,7 @@ class DoodleJumpWorkspace(QWidget):
         path: Optional[Path | str] = None,
         show_replay_bar: bool = False,
     ) -> GtegSession:
-        """Load a `.gteg` session onto the authentic Qt workspace for deterministic frame seeking."""
+        """Load a `.gteg`, `.bdf`, `.edf`, or `.csv` session onto the Qt workspace for deterministic seeking."""
         if isinstance(session, GtegSession):
             sess = session
             resolved_p = Path(path).resolve() if path is not None else None
@@ -1409,7 +1455,7 @@ class DoodleJumpWorkspace(QWidget):
         else:
             p = Path(session)
             resolved_p = p.resolve()
-            sess = read_gteg(p, verify_checksums=True)
+            sess = _load_doodle_recording_session(p)
             label_name = Path(path).name if path is not None else p.name
 
         with self._dsp_lock:
@@ -1442,13 +1488,15 @@ class DoodleJumpWorkspace(QWidget):
             self.replay_slider.setRange(0, max(0, len(timeline.states) - 1))
             self.replay_slider.setValue(0)
 
+        badge_txt = self._current_replay_badge_text()
+        self.replay_mode_banner.setText(badge_txt)
         self.canvas.reset_visual_effects()
-        self.canvas.set_replay_mode(True, render_mode=not show_replay_bar)
+        self.canvas.set_replay_mode(True, render_mode=not show_replay_bar, badge_text=badge_txt)
         host_pos: Optional[int] = None
         if show_replay_bar:
             self.replay_bar.show()
             bound, frozen, host_pos = self._host_replay.bind(
-                self._resolve_host_viewer(), Path(path) if path is not None else None,
+                self._resolve_host_viewer(), resolved_p,
                 on_position=self._on_host_replay_position,
                 on_pause=self._on_host_replay_pause,
                 on_loop_reset=self._on_host_replay_loop_reset,
@@ -1474,7 +1522,7 @@ class DoodleJumpWorkspace(QWidget):
         self._sync_record_state_ui()
         self._refresh_runs_ui(runs_override=timeline.protocol_run_store.runs)
         self.status_note.setText(
-            f"{REPLAY_BADGE_TEXT} · {label_name} (source={timeline.source_mode}, {len(timeline.states)} frames)"
+            f"{badge_txt} · {label_name} (source={timeline.source_mode}, {len(timeline.states)} frames)"
         )
         if show_replay_bar and self._host_replay.bound:
             init_t = timeline.time_for_sample(host_pos) if host_pos is not None and host_pos > 0 else 0.0
@@ -1632,15 +1680,26 @@ class DoodleJumpWorkspace(QWidget):
             val1_pct=info["val1_pct"],
             guard_mode=g_mode,
             ac_ptp_source=str(info.get("ac_ptp_source") or "bandpass_1_40hz"),
+            replay_badge_text=self._current_replay_badge_text(),
         )
         return info
 
+    def load_replay_session(
+        self,
+        session: GtegSession,
+        path: Optional[Path | str] = None,
+    ) -> GtegSession:
+        """Load an already-parsed `GtegSession` (from `.bdf`, `.edf`, `.gteg`, or `.csv`) for synchronized replay."""
+        if self._is_host_recording_busy():
+            raise RuntimeError("Cannot load replay while a recording is active or saving.")
+        return self.load_archive_for_render(session, path=path, show_replay_bar=True)
+
     def load_replay_gteg(self, gteg_path: Path | str) -> GtegSession:
-        """Load a SHA-256-verified `.gteg` archive for playback with unmistakable REPLAY badge."""
+        """Load a `.gteg`, `.bdf`, `.edf`, or `.csv` recording for playback with unmistakable REPLAY badge."""
         if self._is_host_recording_busy():
             raise RuntimeError("Cannot load .gteg replay while a recording is active or saving.")
         p = Path(gteg_path)
-        session = read_gteg(p, verify_checksums=True)
+        session = _load_doodle_recording_session(p)
         return self.load_archive_for_render(session, path=p, show_replay_bar=True)
 
     def exit_replay_mode(self) -> None:
@@ -1687,6 +1746,7 @@ class DoodleJumpWorkspace(QWidget):
                 self.participant_combo.setCurrentIndex(idx_live_p)
                 self.participant_combo.setEditText(self._active_participant_id)
 
+            self.replay_mode_banner.setText(REPLAY_BADGE_TEXT)
             self.canvas.reset_visual_effects()
             self.canvas.set_replay_mode(False, render_mode=False)
             self.replay_bar.hide()
@@ -1786,6 +1846,7 @@ class DoodleJumpWorkspace(QWidget):
                 signal_ok=bool(st.get("signal_ok", True)), pause_reason=str(st.get("pause_reason") or ""),
                 tilt_deg=float(st.get("tilt_deg") or 0.0), tilt_steer=float(st.get("tilt_steer") or 0.0),
                 replay_mode=True,
+                replay_badge_text=self._current_replay_badge_text(),
             )
         self.replay_pos_label.setText(f"{idx_clamped + 1} / {len(self._replay_states)}")
 

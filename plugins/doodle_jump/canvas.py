@@ -242,9 +242,19 @@ class DoodleJumpCanvas(QWidget):
     def key_steer(self) -> float:
         return (-1.0 if self._pressed_left else 0.0) + (1.0 if self._pressed_right else 0.0)
 
-    def set_replay_mode(self, enabled: bool, *, render_mode: bool = False) -> None:
+    def set_replay_mode(
+        self,
+        enabled: bool,
+        *,
+        render_mode: bool = False,
+        badge_text: Optional[str] = None,
+    ) -> None:
         self._replay_mode = bool(enabled)
         self._render_mode = bool(render_mode)
+        if badge_text:
+            self.replay_badge.setText(str(badge_text))
+        elif not enabled:
+            self.replay_badge.setText(REPLAY_BADGE_TEXT)
         self.replay_badge.setVisible(self._replay_mode)
         self._position_hud()
         self.update()

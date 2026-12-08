@@ -1677,7 +1677,61 @@ def _unit_to_uv_scale(unit: str) -> float:
     return 1.0
 
 
-def read_bdf_edf_as_session(path: Path | str) -> GtegSession:
+def _parse_tal_event_fields(description: str) -> dict[str, Any]:
+    """Extract structured Studio / Doodle Jump event fields from a TAL description string."""
+    raw = description.strip()
+    phase = raw
+    condition = "ANNOTATION"
+    detail = ""
+
+    m_head = re.match(
+        r"^([A-Z][A-Z0-9_]{2,})(?:\s*\(([^)]+)\))?(?::\s*(.*))?$",
+        raw,
+    )
+    if m_head:
+        phase = m_head.group(1).strip()
+        if m_head.group(2):
+            condition = m_head.group(2).strip()
+        if m_head.group(3):
+            detail = m_head.group(3).strip()
+
+    extra: dict[str, Any] = {}
+    if detail:
+        m_btn = re.search(r'button="([^"]+)"', detail)
+        if m_btn:
+            extra["button_label"] = m_btn.group(1)
+        m_pid = re.search(r"\bparticipant=([^\s]+)", detail)
+        if m_pid:
+            extra["participant_id"] = m_pid.group(1)
+        m_att = re.search(r"\battempt=(\d+)", detail)
+        if m_att:
+            extra["condition_attempt"] = int(m_att.group(1))
+        m_dist = re.search(r"\bdistance(?:_m)?=([0-9]+(?:\.[0-9]+)?)", detail)
+        if m_dist:
+            extra["distance_m"] = float(m_dist.group(1))
+        m_iz = re.search(r"\bin_zone_pct=([0-9]+(?:\.[0-9]+)?)", detail)
+        if m_iz:
+            extra["in_zone_pct"] = float(m_iz.group(1))
+        m_bp = re.search(r"\bboost_pulse_count=(\d+)", detail)
+        if m_bp:
+            extra["boost_pulse_count"] = int(m_bp.group(1))
+    if condition.upper() in ("WITHOUT_AID", "WITH_AID"):
+        extra["trial_condition"] = condition.lower()
+
+    return {
+        "phase": phase,
+        "condition": condition,
+        "detail": detail,
+        "raw_description": raw,
+        **extra,
+    }
+
+
+def read_bdf_edf_as_session(
+    path: Path | str,
+    *,
+    target_sample_rate_hz: float | None = None,
+) -> GtegSession:
     """Load any BDF/BDF+ or EDF/EDF+ file into a 17-channel :class:`GtegSession` for replay."""
     src = Path(path).expanduser().resolve()
     parsed = read_bdf_edf(src)
@@ -1779,11 +1833,11 @@ def read_bdf_edf_as_session(path: Path | str) -> GtegSession:
         if desc_low == "end_of_data":
             continue
         ev_id += 1
+        parsed_ev = _parse_tal_event_fields(ann.description)
         events.append(
             {
                 "event_id": ev_id,
-                "phase": ann.description,
-                "condition": "ANNOTATION",
+                **parsed_ev,
                 "block_index": 0,
                 "scheduled_elapsed_s": None,
                 "actual_elapsed_s": ann.onset_s,
@@ -1799,6 +1853,44 @@ def read_bdf_edf_as_session(path: Path | str) -> GtegSession:
             }
         )
 
+    orig_fs = fs
+    if (
+        target_sample_rate_hz is not None
+        and math.isfinite(float(target_sample_rate_hz))
+        and float(target_sample_rate_hz) > 0.0
+        and abs(fs - float(target_sample_rate_hz)) > 1e-3
+        and real_samples >= 2
+    ):
+        dst_fs = float(target_sample_rate_hz)
+        dur_s = float(real_samples) / fs
+        dst_samples = max(1, int(round(dur_s * dst_fs)))
+        t_src = np.arange(real_samples, dtype=np.float64) / fs
+        t_dst = np.arange(dst_samples, dtype=np.float64) / dst_fs
+        resampled = np.zeros((dst_samples, 17), dtype=np.float32)
+        resampled[:, 14] = np.nan
+        for col_i in range(15):
+            col_v = raw_17[:, col_i].astype(np.float64)
+            if np.all(np.isnan(col_v)):
+                resampled[:, col_i] = np.nan
+            elif np.any(np.isnan(col_v)):
+                valid_m = np.isfinite(col_v)
+                if np.any(valid_m):
+                    resampled[:, col_i] = np.interp(t_dst, t_src[valid_m], col_v[valid_m]).astype(np.float32)
+                else:
+                    resampled[:, col_i] = np.nan
+            else:
+                resampled[:, col_i] = np.interp(t_dst, t_src, col_v).astype(np.float32)
+        nearest_src = np.clip(np.round(t_dst * fs).astype(int), 0, real_samples - 1)
+        resampled[:, 15] = np.arange(dst_samples, dtype=np.uint32).astype(np.float32)
+        resampled[:, 16] = raw_17[nearest_src, 16]
+        raw_17 = resampled
+        real_samples = dst_samples
+        fs = dst_fs
+        for ev_item in events:
+            s_mapped = max(0, min(real_samples, int(round(float(ev_item["actual_elapsed_s"]) * fs))))
+            ev_item["sample_index"] = s_mapped
+            ev_item["hardware_counter"] = s_mapped
+
     counters_u32 = np.arange(real_samples, dtype=np.uint32)
     idx_f64 = np.arange(real_samples, dtype=np.float64)
     timestamps = np.column_stack((idx_f64 // 10, idx_f64 / fs))
@@ -1812,6 +1904,8 @@ def read_bdf_edf_as_session(path: Path | str) -> GtegSession:
         "format": "gteg",
         "version": "1.0",
         "imported_from_format": parsed.format,
+        "original_sample_rate_hz": orig_fs,
+        "start_mono_s": 0.0,
         "created_utc_iso": parsed.start_datetime_utc.isoformat(timespec="milliseconds"),
         "start_wall_utc_iso": parsed.start_datetime_utc.isoformat(timespec="milliseconds"),
         "source_mode": src_mode,
@@ -1994,6 +2088,7 @@ def load_any_recording_session(
     path: Path | str,
     *,
     default_sample_rate_hz: float = DEFAULT_SAMPLE_RATE_HZ,
+    target_sample_rate_hz: float | None = None,
     verify_checksums: bool = True,
 ) -> tuple[GtegSession, str]:
     """Load `.gteg`, `.bdf`, `.edf`, `.csv`, or any renamed extension by magic bytes into `(GtegSession, fmt)`."""
@@ -2008,9 +2103,9 @@ def load_any_recording_session(
     if ext == ".gteg":
         return read_gteg(src, verify_checksums=verify_checksums), "gteg"
     if ext == ".bdf" or head[:8] == b"\xffBIOSEMI":
-        return read_bdf_edf_as_session(src), "bdf"
+        return read_bdf_edf_as_session(src, target_sample_rate_hz=target_sample_rate_hz), "bdf"
     if ext == ".edf" or head[:8] == b"0       ":
-        return read_bdf_edf_as_session(src), "edf"
+        return read_bdf_edf_as_session(src, target_sample_rate_hz=target_sample_rate_hz), "edf"
     if head[:4] == b"PK\x03\x04" or zipfile.is_zipfile(src):
         # Renamed .gteg archive with a custom extension
         with tempfile.TemporaryDirectory(prefix="unicorn-import-") as tmp:

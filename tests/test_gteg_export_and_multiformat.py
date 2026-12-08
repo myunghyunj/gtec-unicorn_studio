@@ -448,6 +448,137 @@ class GtegExportAndMultiformatTests(unittest.TestCase):
                 win.deleteLater()
                 QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
+    def test_doodle_jump_plugin_replays_uppercase_bdf_via_plugin_button_and_host_import(self) -> None:
+        import nf_doodle_replay
+
+        # Create a 6.0 s (1500-sample) recording with strong 10 Hz posterior alpha + Doodle TAL events
+        n = 1500
+        fs = 250.0
+        t = np.arange(n, dtype=np.float64) / fs
+        raw = np.zeros((n, 17), dtype=np.float32)
+        alpha_wave = (28.0 * np.sin(2.0 * np.pi * 10.0 * t)).astype(np.float32)
+        raw[:, 5] = alpha_wave * 0.9
+        raw[:, 6] = alpha_wave
+        raw[:, 7] = alpha_wave * 0.95
+        raw[:, 10] = 1.0
+        raw[:, 14] = 91.0
+        raw[:, 15] = np.arange(1, n + 1, dtype=np.float32)
+        raw[:, 16] = 1.0
+        stamps = np.column_stack((np.arange(n, dtype=np.float64) // 10, 50.0 + t))
+
+        src_gteg = self.tmp / "doodle_source.gteg"
+        write_gteg(
+            src_gteg,
+            raw,
+            stamps,
+            [
+                {
+                    "event_id": 1,
+                    "phase": "CALIBRATION_END",
+                    "condition": "CALIBRATION",
+                    "sample_index": 10,
+                    "mono_s": 50.04,
+                    "detail": "baseline=15.00 target=20.00 n=32",
+                },
+                {
+                    "event_id": 2,
+                    "phase": "AID_TRIAL_START",
+                    "condition": "WITH_AID",
+                    "sample_index": 500,
+                    "mono_s": 52.0,
+                    "detail": 'button="With Aid" attempt=1 press_index=1 participant=P2',
+                },
+            ],
+            manifest_extra={"start_mono_s": 50.0, "sample_rate_hz": fs, "source_mode": "live_bluetooth"},
+        )
+
+        # Export to uppercase `.BDF` and delete sidecar to prove standalone `.BDF` plugin replay
+        upper_bdf = self.tmp / "PLUGIN_SESSION.BDF"
+        export_gteg(src_gteg, upper_bdf, fmt="bdf", channels="all")
+        sc_upper = sidecar_path_for(upper_bdf)
+        if sc_upper.is_file():
+            sc_upper.unlink()
+
+        # Pure-Python summary analyzer also accepts `.BDF`
+        summary = nf_doodle_replay.summarize_doodle_session(upper_bdf)
+        self.assertEqual(summary["n_samples"], n)
+        self.assertGreater(summary["alpha_10hz_count"], 30)
+
+        prefs = QSettings(str(self.tmp / "doodle_bdf_prefs.ini"), QSettings.Format.IniFormat)
+        with patch("eeg_window.QSettings", return_value=prefs):
+            win = QMainWindow()
+            sink = DisplaySink(10.0, sample_rate=250, notch="60")
+            viewer = ViewerWindow(win, view_eeg.parse_args(["--simulate"]), sink)
+            viewer.timer.stop()
+            win.show()
+            doodle = viewer.plugin_host.open_plugin("doodle_jump", activate=True)
+            ws = doodle.workspace
+            ws._tick_timer.stop()
+            self.app.processEvents()
+            try:
+                # 1. Plugin button now reads "Replay" (not "Replay .gteg") and opens multi-format filter
+                self.assertEqual(ws.replay_button.text(), "Replay")
+
+                captured_filters: list[str] = []
+
+                def _fake_open_dlg(_parent, _title, _init_dir, flt):
+                    captured_filters.append(flt)
+                    return str(upper_bdf), flt.split(";;")[0]
+
+                with patch.object(QFileDialog, "getOpenFileName", side_effect=_fake_open_dlg):
+                    ws.replay_button.click()
+                self.assertTrue(captured_filters and "*.BDF" in captured_filters[0] and "*.bdf" in captured_filters[0])
+
+                viewer.gteg_importer.timer.stop()
+                self.app.processEvents()
+
+                # 2. Both host viewer AND Doodle Jump workspace are synchronized in `.bdf` replay!
+                self.assertTrue(viewer.replay_mode)
+                self.assertTrue(ws.replay_mode)
+                self.assertTrue(ws._host_replay.bound)
+                self.assertFalse(ws.replay_bar.isHidden())
+                self.assertEqual(ws.replay_mode_banner.text(), "REPLAY (.bdf)")
+                self.assertEqual(ws.canvas.replay_badge.text(), "REPLAY (.bdf)")
+                self.assertEqual(ws.alpha_hud.signal_pill.text(), "REPLAY (.bdf)")
+                self.assertEqual(ws.recording_status_label.text(), "Replay (.bdf)")
+
+                # 3. Calibrated baseline recovered from BDF TAL, and synthesized gameplay climbs > 0 m!
+                assert ws._archive_timeline is not None
+                self.assertAlmostEqual(ws._archive_timeline.base_uv2, 15.0, places=2)
+                self.assertAlmostEqual(ws._archive_timeline.target_uv2, 20.0, places=2)
+
+                info_mid = ws.seek_archive_time(4.5)
+                self.assertIsNotNone(info_mid["oz_uv2"])
+                self.assertGreater(float(info_mid["oz_uv2"]), 100.0)
+                self.assertIsNotNone(ws.spectrogram_widget.snapshot)
+                self.assertGreater(len(ws._replay_states), 20)
+                max_score = max(int(st.get("score", 0)) for st in ws._replay_states)
+                max_y = max(float(st.get("player_y", 40.0)) for st in ws._replay_states)
+                self.assertGreater(max_y, 60.0)
+                self.assertGreaterEqual(max_score, 0)
+
+                # Scrubbing Doodle's replay slider seeks both plugin and host replay sample cursor
+                ws._on_replay_scrub(len(ws._replay_states) // 2)
+                self.assertGreater(viewer.gteg_importer.position_sample, 500)
+
+                # 4. Exiting replay restores live controls, and loading a `.gteg` still shows `REPLAY (.gteg)`
+                ws.exit_replay_mode()
+                self.assertFalse(ws.replay_mode)
+                self.assertFalse(viewer.replay_mode)
+
+                self.assertTrue(viewer.gteg_importer.import_file(src_gteg))
+                viewer.gteg_importer.timer.stop()
+                self.assertTrue(ws.replay_mode)
+                self.assertEqual(ws.replay_mode_banner.text(), "REPLAY (.gteg)")
+                self.assertEqual(ws.recording_status_label.text(), "Replay (.gteg)")
+            finally:
+                viewer.gteg_importer.shutdown()
+                viewer.plugin_host.unmount_all()
+                win.close()
+                win.deleteLater()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
 
 if __name__ == "__main__":
     unittest.main()

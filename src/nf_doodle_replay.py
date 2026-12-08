@@ -555,10 +555,25 @@ def _compute_fallback_10hz_alpha(
 # ---------------------------------------------------------------------------
 
 
+def _load_session_for_doodle_replay(src_path: Path) -> GtegSession:
+    """Load `.gteg` (with SHA-256 check) or `.bdf`/`.edf`/`.csv` into a 250 Hz `GtegSession`."""
+    if src_path.suffix.lower() == ".gteg":
+        return read_gteg(src_path, verify_checksums=True)
+    from gteg_export import load_any_recording_session
+
+    session, _ = load_any_recording_session(
+        src_path,
+        default_sample_rate_hz=FS_HZ,
+        target_sample_rate_hz=FS_HZ,
+        verify_checksums=True,
+    )
+    return session
+
+
 def summarize_doodle_session(gteg_path: Path | str) -> dict[str, Any]:
-    """Compute strict RFC-8259 JSON-safe summary metrics for a Doodle Jump `.gteg` session."""
+    """Compute strict RFC-8259 JSON-safe summary metrics for a Doodle Jump `.gteg`/`.bdf` session."""
     src_path = Path(gteg_path)
-    session = read_gteg(src_path, verify_checksums=True)
+    session = _load_session_for_doodle_replay(src_path)
     manifest = session.manifest
     raw = session.raw_eeg
     eeg_idx, tel_idx = resolve_gteg_channel_layout(session)
@@ -1003,16 +1018,16 @@ def render_doodle_replay_mp4(
         return _error_result("ffmpeg binary not found in PATH or /opt/homebrew/bin/ffmpeg")
 
     if not src_path.is_file():
-        return _error_result(f".gteg file does not exist: {src_path}")
+        return _error_result(f"Recording file does not exist: {src_path}")
 
     try:
-        session = read_gteg(src_path, verify_checksums=True)
+        session = _load_session_for_doodle_replay(src_path)
     except Exception as exc:
-        return _error_result(f"Failed to read .gteg archive: {exc}")
+        return _error_result(f"Failed to read recording: {exc}")
 
     n_total = int(session.raw_eeg.shape[0])
     if n_total == 0:
-        return _error_result(".gteg archive contains 0 EEG samples")
+        return _error_result("Recording contains 0 EEG samples")
 
     manifest = session.manifest
     fs_opt = _opt_finite_float(manifest.get("sample_rate_hz"))

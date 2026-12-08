@@ -109,6 +109,33 @@ REPLAY_FILL_HEX: str = "#6D28D9"
 REPLAY_INK_HEX: str = "#F5F3FF"
 
 
+def _normalize_replay_ext_tag(path_or_fmt: Path | str | None = None, *, imported_format: str | None = None) -> str:
+    if imported_format:
+        fmt_low = str(imported_format).strip().lower().lstrip(".")
+        if fmt_low in ("bdf", "edf", "csv", "gteg"):
+            return f".{fmt_low}"
+    if path_or_fmt is not None:
+        raw = str(path_or_fmt).strip()
+        if raw:
+            low = raw.lower()
+            if low in ("bdf", "edf", "csv", "gteg"):
+                return f".{low}"
+            suf = Path(raw).suffix.strip().lower()
+            if suf:
+                return suf
+    return ".gteg"
+
+
+def replay_badge_text_for(path_or_fmt: Path | str | None = None, *, imported_format: str | None = None) -> str:
+    """Return format-aware uppercase replay badge (`REPLAY (.bdf)`, `REPLAY (.gteg)`, …)."""
+    return f"REPLAY ({_normalize_replay_ext_tag(path_or_fmt, imported_format=imported_format)})"
+
+
+def replay_status_text_for(path_or_fmt: Path | str | None = None, *, imported_format: str | None = None) -> str:
+    """Return format-aware compact recording pill label (`Replay (.bdf)`, `Replay (.gteg)`, …)."""
+    return f"Replay ({_normalize_replay_ext_tag(path_or_fmt, imported_format=imported_format)})"
+
+
 class _DockedGlassSurface(GlassSurface):
     """Docked chrome `GlassSurface` (never overlapping `DoodleJumpCanvas`).
 
@@ -605,6 +632,7 @@ class PosteriorAlphaHud(_DockedGlassSurface):
         val1_pct: Optional[float] = None,
         guard_mode: str = "dry_cap",
         ac_ptp_source: str = "bandpass_1_40hz",
+        replay_badge_text: Optional[str] = None,
     ) -> None:
         self.bars.set_readings(
             po7_uv2,
@@ -630,9 +658,10 @@ class PosteriorAlphaHud(_DockedGlassSurface):
             )
 
         if replay_mode:
-            self._apply_pill_style("replay", REPLAY_BADGE_TEXT)
+            badge_lbl = replay_badge_text or REPLAY_BADGE_TEXT
+            self._apply_pill_style("replay", badge_lbl)
             warmup_note = f" · Warming up ({buffer_fill}/{win_samples})" if oz_uv2 is None else ""
-            self.signal_pill.setToolTip(f"Offline .gteg replay mode (non-live){warmup_note}\n{diag_tip}")
+            self.signal_pill.setToolTip(f"Offline recording replay mode (non-live){warmup_note}\n{diag_tip}")
         elif not signal_ok:
             self._apply_pill_style("hold", "SIGNAL HOLD")
             self.signal_pill.setToolTip(f"{pause_reason or 'Artifact / dropout detected'}\n{diag_tip}")
@@ -994,17 +1023,21 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
     ws.start_button.clicked.connect(ws.start_round)
     row_start.addWidget(ws.start_button, 1)
 
-    ws.replay_button = MacPushButton("Replay .gteg")
+    ws.replay_button = MacPushButton("Replay")
     ws.replay_button.setFixedHeight(ctrl_h)
     ws.replay_button.setFont(ui_font(11))
-    ws.replay_button.setToolTip("Replay recorded .gteg EEG, 8–12 Hz spectrogram, and Target Alpha Bandpower gameplay")
+    ws.replay_button.setToolTip(
+        "Replay recorded EEG (.bdf, .edf, .gteg, .csv), 8–12 Hz spectrogram, and Target Alpha Bandpower gameplay"
+    )
     ws.replay_button.clicked.connect(ws._open_replay_dialog)
     row_start.addWidget(ws.replay_button, 1)
 
     ws.export_video_button = MacPushButton("Video")
     ws.export_video_button.setFixedHeight(ctrl_h)
     ws.export_video_button.setFont(ui_font(11))
-    ws.export_video_button.setToolTip("Render & replay .mp4 video of recorded .gteg + spectrogram + gameplay")
+    ws.export_video_button.setToolTip(
+        "Render & replay .mp4 video of recorded EEG (.bdf, .edf, .gteg, .csv) + spectrogram + gameplay"
+    )
     ws.export_video_button.clicked.connect(ws._open_export_video_dialog)
     row_start.addWidget(ws.export_video_button)
     ctrl.addLayout(row_start)
@@ -1156,4 +1189,6 @@ __all__ = [
     "populate_controls_card",
     "populate_replay_bar",
     "populate_runs_card",
+    "replay_badge_text_for",
+    "replay_status_text_for",
 ]

@@ -24,11 +24,11 @@ _logger = logging.getLogger(__name__)
 __all__ = ["GtegImportController", "IMPORT_RECORDING_FILTER"]
 
 IMPORT_RECORDING_FILTER: str = (
-    "EEG recordings (*.gteg *.bdf *.edf *.csv);;"
-    "BDF / BDF+ 24-bit EEG (*.bdf);;"
-    "EDF / EDF+ 16-bit EEG (*.edf);;"
-    "Unicorn Studio archive (*.gteg);;"
-    "CSV EEG recording (*.csv);;"
+    "EEG recordings (*.bdf *.BDF *.edf *.EDF *.gteg *.GTEG *.csv *.CSV);;"
+    "BDF / BDF+ 24-bit EEG (*.bdf *.BDF);;"
+    "EDF / EDF+ 16-bit EEG (*.edf *.EDF);;"
+    "Unicorn Studio archive (*.gteg *.GTEG);;"
+    "CSV EEG recording (*.csv *.CSV);;"
     "All files (*)"
 )
 
@@ -774,6 +774,7 @@ class GtegImportController(QObject):
             session, imported_fmt = load_any_recording_session(
                 dest,
                 default_sample_rate_hz=float(self.viewer.fs),
+                target_sample_rate_hz=float(self.viewer.fs),
                 verify_checksums=True,
             )
         except (OSError, ValueError, TypeError) as exc:

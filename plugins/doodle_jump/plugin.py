@@ -157,7 +157,7 @@ class DoodleJumpPlugin:
             pop_act.setShortcut("Ctrl+Shift+3")
         pop_act.triggered.connect(lambda _checked=False: self.toggle_popout())
 
-        replay_act = QAction("Load Replay (.gteg)…", parent)
+        replay_act = QAction("Load Replay…", parent)
         replay_act.triggered.connect(lambda _checked=False: self._open_replay_from_menu())
 
         fold_act = QAction("Fold Side Panels", parent)
@@ -1144,6 +1144,22 @@ class DoodleJumpPlugin:
             reset_fn()
         self._render_last_sample_idx = 0
 
+    def load_replay_session(
+        self,
+        session: GtegSession,
+        path: Optional[Path | str] = None,
+    ) -> GtegSession:
+        """Sync mounted `DoodleJumpWorkspace` into host replay for `.bdf`, `.edf`, `.gteg`, or `.csv`."""
+        if not self._mounted or self.workspace is None:
+            raise RuntimeError("Mount DoodleJumpPlugin before load_replay_session.")
+        return self.workspace.load_replay_session(session, path=path)
+
+    def load_replay_gteg(self, gteg_path: Path | str) -> GtegSession:
+        """Load a `.gteg`, `.bdf`, `.edf`, or `.csv` recording onto the mounted workspace."""
+        if not self._mounted or self.workspace is None:
+            raise RuntimeError("Mount DoodleJumpPlugin before load_replay_gteg.")
+        return self.workspace.load_replay_gteg(gteg_path)
+
     def load_archive_for_render(
         self,
         session: GtegSession | Path | str,
@@ -1221,9 +1237,10 @@ class DoodleJumpPlugin:
                     refresh_fn(force=True)
                 except TypeError:
                     refresh_fn()
+            badge_txt = self.workspace._current_replay_badge_text()
             stream_lbl = getattr(self.viewer, "stream", None)
             if stream_lbl is not None and callable(getattr(stream_lbl, "setText", None)):
-                stream_lbl.setText(REPLAY_BADGE_TEXT)
+                stream_lbl.setText(badge_txt)
                 if callable(getattr(stream_lbl, "setProperty", None)):
                     stream_lbl.setProperty("tone", "replay")
                     st = stream_lbl.style() if callable(getattr(stream_lbl, "style", None)) else None
@@ -1233,14 +1250,14 @@ class DoodleJumpPlugin:
                 if hasattr(self.viewer, "_last_reading"):
                     colors = getattr(self.viewer, "colors", None)
                     self.viewer._last_reading = (
-                        (REPLAY_BADGE_TEXT, colors["label"])
+                        (badge_txt, colors["label"])
                         if isinstance(colors, dict) and "label" in colors
                         else None
                     )
             pages = getattr(self.viewer, "pages", None)
             count_lbl = getattr(self.viewer, "count", None)
             if pages is not None and pages.currentWidget() is self.workspace and count_lbl is not None and callable(getattr(count_lbl, "setText", None)):
-                count_lbl.setText(f"{self.name} · {REPLAY_BADGE_TEXT}")
+                count_lbl.setText(f"{self.name} · {badge_txt}")
 
         return info
 
