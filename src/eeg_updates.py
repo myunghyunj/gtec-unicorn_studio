@@ -60,6 +60,11 @@ _ASSET = re.compile(
 _DEFAULT_URLOPEN = urllib.request.urlopen
 
 BUNDLED_RELEASE_NOTES: dict[str, str] = {
+    "1.3.0": """
+- **Target Alpha Bandpower Ring**: Anchored flush to the bottom-right corner of the Doodle Jump canvas with fluorescent green/mint accents and clear neurofeedback state labels (`BELOW TARGET`, `IN TARGET`, `ABOVE TARGET`, `SIGNAL HOLD`, `Feedback Masked`).
+- **macOS-Native Inspector Side Panel**: Redesigned the Doodle Jump sidebar with a unified glass inspector container, hairline dividers, `CapsuleSwitch` toggles, `MacComboBox` dropdowns, and minimalist `MacPushButton` controls.
+- **Unified Top-Bar Recording Control**: Consolidated `.gteg` session recording onto the top-bar `Record EEG` button with a synced sidebar status readout while keeping `Without Aid`, `With Aid`, and `Start Round` trial actions separate.
+""".strip(),
     "1.2.1": """
 - **Doodle Jump Right-Bottom Concentric Ring & Without/With-Aid Protocol**: Integrated the active `8–12 Hz` concentric target ring (`[R_in, R_out]` teal annulus with overshoot decay) directly into the right bottom of Doodle Jump Neurofeedback (`Without Aid` masks the ring while the monster jumps & boosts; `With Aid` reveals the live modulated concentric ring).
 - **Unlimited Chronological Without-Aid / With-Aid Run Recording**: Press `Without Aid` and `With Aid` any number of times in any order—every button press and completed run is recorded in chronological time order with explicit button label, attempt count, participant ID, and distance across the UI log, CSV/JSON export, and `.gteg` manifest.

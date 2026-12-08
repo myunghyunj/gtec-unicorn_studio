@@ -60,9 +60,9 @@ PLUGIN_MANIFEST: dict[str, Any] = {
     "segment_label": "Doodle",
     "shortcut": "Ctrl+3",
     "order": 10,
-    "version": "1.2.1",
+    "version": "1.3.0",
     "description": (
-        "Posterior 8–12 Hz alpha neurofeedback game with right-bottom concentric target ring, "
+        "Posterior 8–12 Hz alpha neurofeedback game with flush bottom-right Target Alpha Bandpower ring, "
         "chronological Without-Aid / With-Aid runs, pulse-train spectrogram, and .gteg/.mp4 replay."
     ),
     "entrypoint": "create_plugin",
@@ -113,7 +113,7 @@ class DoodleJumpPlugin:
         self._render_last_sample_idx: int = 0
 
         self._used_native_listener = self._used_native_enricher = self._used_native_register_plugin = False
-        self._recording_started_connected = self._settled_connected = False
+        self._recording_started_connected = self._recording_sealed_connected = self._settled_connected = False
         self._active_tape_session_id: Optional[int] = None
         self._save_payload_lock = threading.Lock()
         self._pending_unmount_runner: Optional[Callable[[Optional[Path | str]], Optional[Path]]] = None
@@ -337,6 +337,13 @@ class DoodleJumpPlugin:
 
             self._wrapped_stop_ref = _wrapped_stop
             recorder.stop = _wrapped_stop  # type: ignore[method-assign]
+
+        if recording_ctrl is not None and hasattr(recording_ctrl, "recordingSealed"):
+            try:
+                recording_ctrl.recordingSealed.connect(self._on_recording_sealed)
+                self._recording_sealed_connected = True
+            except Exception:  # noqa: BLE001
+                self._recording_sealed_connected = False
 
         if recording_ctrl is not None and hasattr(recording_ctrl, "settled"):
             try:
@@ -778,8 +785,13 @@ class DoodleJumpPlugin:
                 self.workspace.log_debug_event("AUTO_RECORD_ERROR", str(exc))
                 self.workspace.status_note.setText(f"Auto-record failed: {exc}")
 
+    def _on_recording_sealed(self, reason: str = "") -> None:
+        if self.workspace is not None:
+            self.workspace.on_recording_sealed(reason)
+
     def _on_recording_settled(self, ok: bool) -> None:
         if self.workspace is not None:
+            self.workspace._saving_sealed = False
             recorder = getattr(self.buffer, "recorder", None) if self.buffer is not None else None
             if not ok and not getattr(recorder, "pending", False):
                 with self.workspace._dsp_lock:
@@ -788,7 +800,7 @@ class DoodleJumpPlugin:
                 if self.workspace.tape.recording:
                     self.workspace.tape.end_recording()
             self.workspace.replay_button.setEnabled(not self.workspace._is_host_recording_busy())
-            self.workspace._sync_record_button_ui()
+            self.workspace._sync_record_state_ui()
             self.workspace.log_debug_event(
                 "RECORD_SETTLED", f"ok={bool(ok)} path={self._last_enriched_gteg}"
             )
@@ -1333,6 +1345,7 @@ class DoodleJumpPlugin:
             for flag_attr, obj, sig_name, slot in (
                 ("_pages_signal_connected", pages, "currentChanged", self._on_viewer_page_changed),
                 ("_recording_started_connected", rec_ctrl, "recordingStarted", self._on_native_recording_started),
+                ("_recording_sealed_connected", rec_ctrl, "recordingSealed", self._on_recording_sealed),
                 ("_settled_connected", rec_ctrl, "settled", self._on_recording_settled),
             ):
                 if getattr(self, flag_attr) and obj is not None and hasattr(obj, sig_name):
@@ -1391,6 +1404,7 @@ class DoodleJumpPlugin:
             self.workspace._tick_timer.stop()
             self.workspace.shutdown_background_tasks()
             for surface in (
+                getattr(self.workspace, "side_container", None),
                 self.workspace.alpha_hud,
                 self.workspace.controls_card,
                 getattr(self.workspace, "runs_card", None),
@@ -1407,7 +1421,7 @@ class DoodleJumpPlugin:
         self._orig_capture = self._orig_start = self._orig_stop = self._orig_apply_appearance = None
         self._wrapped_capture_ref = self._wrapped_start_ref = self._wrapped_stop_ref = self._wrapped_apply_ref = None
         self._used_native_listener = self._used_native_enricher = self._used_native_register_plugin = False
-        self._recording_started_connected = self._settled_connected = self._suppress_raw_tap = self._mounted = False
+        self._recording_started_connected = self._recording_sealed_connected = self._settled_connected = self._suppress_raw_tap = self._mounted = False
         self._active_tape_session_id = self.viewer = self.buffer = None
         self._render_last_sample_idx = 0
 

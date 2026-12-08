@@ -20,7 +20,7 @@
 
 - **Live 250 Hz EEG & Spectrum:** Electrode map, 8-channel raw traces, posterior view (`PO7`/`Oz`/`PO8`), per-electrode FFT/STFT (**MATLAB Jet**, Parula, Intan, Viridis, or custom MATLAB RGB CSV), linear band power, and 3D head motion inspector.
 - **Lossless `.gteg` v1.0 Archive & Replay:** Unfiltered 17-channel `float32` EEG + telemetry, `float64` timestamps, exact `uint32` counters, and SHA-256 verification — replay at 250 Hz across all views and plugins (`⌘O`).
-- **In-Process Plugin SDK:** Built-in **Doodle Jump Neurofeedback** (`⌘3`) — featuring a right-bottom concentric `8–12 Hz` alpha target ring (`Without Aid` masked vs. `With Aid` visible), unlimited chronological run logging, `2–25 Hz` STFT alpha pulse-train spectrogram, and synchronized `.gteg` / `.mp4` replay — plus zero-import discovery for single-file `.py` and `plugin.json` plugins sharing the single Bluetooth connection.
+- **In-Process Plugin SDK:** Built-in **Doodle Jump Neurofeedback** (`⌘3`) — featuring a flush bottom-right fluorescent **Target Alpha Bandpower** `8–12 Hz` ring (`Without Aid` masked vs. `With Aid` visible), a minimalist macOS-style inspector sidebar with unified top-bar `.gteg` recording status, unlimited chronological run logging, `2–25 Hz` STFT alpha pulse-train spectrogram, and synchronized `.gteg` / `.mp4` replay — plus zero-import discovery for single-file `.py` and `plugin.json` plugins sharing the single Bluetooth connection.
 - **macOS & Windows Ready:** Built on **g.Pype v4.2.0** and `gtec-unicorn 2.0.0` (no separate device license code required) with built-in GitHub Releases update checks (**Help → Check for Updates…**).
 
 ## Quick start
@@ -52,7 +52,7 @@ Drop `--simulate` to connect to a powered-on Unicorn Hybrid Black headset (see [
 | [User Guide & CLI Reference](docs/USER_GUIDE.md) | Controls, shortcuts, screenshot gallery, `.gteg` v1.0 format, packaging, CLI tools, and vendor docs |
 | [Custom Plugins & Templates](docs/CUSTOM_PLUGINS.md) | Copy-paste templates for motor-cortex Mu/Beta sensors and 8-node contact calibrators |
 | [Plugin Architecture](docs/PLUGIN_ARCHITECTURE.md) | `PluginHost`, `eeg_plugin_sdk`, `ctx.shared_state`, and `.gteg` enrichment internals |
-| [Doodle Jump Plugin Spec](docs/DOODLE_PLUGIN_SPEC.md) | Neurofeedback DSP contract, right-bottom concentric target ring (`Without Aid` / `With Aid` unlimited chronological runs), `8–12 Hz` pulse-train spectrogram, foldable columns, dry-cap guard, and `.gteg` / `.mp4` replay spec |
+| [Doodle Jump Plugin Spec](docs/DOODLE_PLUGIN_SPEC.md) | Neurofeedback DSP contract, flush bottom-right Target Alpha Bandpower ring (`Without Aid` / `With Aid` unlimited chronological runs), macOS-style side panel & unified top-bar recording, `8–12 Hz` pulse-train spectrogram, foldable columns, dry-cap guard, and `.gteg` / `.mp4` replay spec |
 | [Contributing](docs/CONTRIBUTING.md) | Local development setup, offline test suite (`-W error::ResourceWarning`), and licensing rules |
 | [Third-Party Notices](docs/THIRD_PARTY_NOTICES.md) | MIT license scope, g.tec GNCL non-redistribution rules, and colormap attributions |
 

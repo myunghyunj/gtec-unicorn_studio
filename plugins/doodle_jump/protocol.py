@@ -948,7 +948,7 @@ class ChronologicalRunStore:
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "plugin_id": "doodle_jump",
-            "schema_version": "1.2.1",
+            "schema_version": "1.3.0",
             "ordering": "chronological_time_order",
             "active_participant_id": self.normalize_participant_id(active_participant_id),
             "channel_mode": str(channel_mode),

@@ -135,6 +135,8 @@ class DoodleJumpWorkspace(QWidget):
         self._active_participant_id: str = "P1"
         self._trial_duration_s: float = TRIAL_DURATION_S
         self._live_recorder_session: bool = False
+        self._saving_sealed: bool = False
+        self._recording_state: str = "idle"
         self._latest_rec_sample_idx: Optional[int] = None
         self._last_tick_mono_s: float = time.monotonic()
         self._last_status: Optional[ArtifactStatus] = None
@@ -223,6 +225,10 @@ class DoodleJumpWorkspace(QWidget):
     @property
     def trial_duration_s(self) -> float:
         return self._trial_duration_s
+
+    @property
+    def recording_state(self) -> str:
+        return self._compute_recording_state()
 
     def set_trial_duration(self, duration_s: float) -> None:
         if not math.isfinite(float(duration_s)) or float(duration_s) < 1.0:
@@ -333,31 +339,51 @@ class DoodleJumpWorkspace(QWidget):
         left_col.addWidget(populate_replay_bar(self))
         root.addLayout(left_col, 1)
 
+        self.side_container = _DockedGlassSurface(radius=14, solid=True)
+        self.side_container.setFixedWidth(310)
+        side_container_lay = QVBoxLayout(self.side_container)
+        side_container_lay.setContentsMargins(0, 0, 0, 0)
+        side_container_lay.setSpacing(0)
+
         self.side_panel = QScrollArea()
         self.side_panel.setObjectName("doodleSidePanel")
         self.side_panel.setFrameShape(QFrame.Shape.NoFrame)
         self.side_panel.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.side_panel.setWidgetResizable(True)
-        self.side_panel.setFixedWidth(306)
+        self.side_panel.viewport().setObjectName("doodleSidePanelViewport")
+        self.side_panel.viewport().setAutoFillBackground(False)
 
         side_inner = QWidget()
         side_inner.setObjectName("doodleSideInner")
         right_col = QVBoxLayout(side_inner)
-        right_col.setContentsMargins(0, 0, 4, 0)
-        right_col.setSpacing(5)
-        self.alpha_hud = PosteriorAlphaHud()
-        self.alpha_hud.setFixedWidth(284)
+        right_col.setContentsMargins(12, 10, 12, 10)
+        right_col.setSpacing(8)
+        self.alpha_hud = PosteriorAlphaHud(flat=True)
         self.alpha_hud.channelModeChanged.connect(self.set_channel_mode)
         self.alpha_hud.foldRequested.connect(self.toggle_side_panels)
         right_col.addWidget(self.alpha_hud)
+
+        rule_1 = QFrame()
+        rule_1.setObjectName("inspectorRule")
+        rule_1.setFixedHeight(1)
+        right_col.addWidget(rule_1)
+
         right_col.addWidget(populate_controls_card(self))
+
+        rule_2 = QFrame()
+        rule_2.setObjectName("inspectorRule")
+        rule_2.setFixedHeight(1)
+        right_col.addWidget(rule_2)
+
         right_col.addWidget(populate_runs_card(self))
         right_col.addStretch(1)
         self.side_panel.setWidget(side_inner)
-        root.addWidget(self.side_panel)
+        side_container_lay.addWidget(self.side_panel)
+        root.addWidget(self.side_container)
 
         self.stop_trial_button.setEnabled(False)
         self._refresh_runs_ui()
+        self._sync_record_state_ui(force_style=True)
 
     # --- Theme & Appearance ---
 
@@ -370,10 +396,17 @@ class DoodleJumpWorkspace(QWidget):
             self.setStyleSheet(_plugin_stylesheet(tokens))
             self.canvas.set_light(self._light)
             self.spectrogram_widget.set_light(self._light)
+            self.side_container.set_light(self._light)
             self.alpha_hud.set_light(self._light)
             self.controls_card.set_light(self._light)
             self.runs_card.set_light(self._light)
             self.replay_bar.set_light(self._light)
+            self.tilt_checkbox.set_light(self._light)
+            self.alpha_hud.mode_combo.set_light(self._light)
+            self.participant_combo.set_light(self._light)
+            self.guard_combo.set_light(self._light)
+            self.sensitivity_combo.set_light(self._light)
+            self._sync_record_state_ui(force_style=True)
         finally:
             self._applying_light = False
 
@@ -427,6 +460,7 @@ class DoodleJumpWorkspace(QWidget):
         target = bool(folded)
         changed = target != self._side_panels_folded
         self._side_panels_folded = target
+        self.side_container.setVisible(not target)
         self.side_panel.setVisible(not target)
         self.canvas.set_side_panels_folded(target)
         if sync_host_inspector:
@@ -513,6 +547,8 @@ class DoodleJumpWorkspace(QWidget):
         return None
 
     def _is_host_recording_busy(self) -> bool:
+        if self._saving_sealed:
+            return True
         viewer = self._resolve_host_viewer()
         if viewer is None:
             return bool(self._is_recording_active_cb()) if self._is_recording_active_cb is not None else False
@@ -542,38 +578,56 @@ class DoodleJumpWorkspace(QWidget):
     def _is_save_worker_inflight(self) -> bool:
         viewer = self._resolve_host_viewer()
         rec_ctrl = getattr(viewer, "recording", None) if viewer is not None else None
-        return bool(rec_ctrl is not None and getattr(rec_ctrl, "worker", None) is not None)
+        return bool(
+            self._saving_sealed
+            or (rec_ctrl is not None and getattr(rec_ctrl, "worker", None) is not None)
+        )
 
     def _is_save_failed(self) -> bool:
         viewer = self._resolve_host_viewer()
         rec_ctrl = getattr(viewer, "recording", None) if viewer is not None else None
         return bool(rec_ctrl is not None and getattr(rec_ctrl, "save_failed", False))
 
-    def _sync_record_button_ui(self) -> None:
-        saving = self._is_save_worker_inflight()
-        save_failed = self._is_save_failed()
-        rec_on = self._is_recording_currently_active()
-        if saving:
-            if self.record_toggle_button.text() != "Saving…":
-                self.record_toggle_button.setText("Saving…")
-            if self.record_toggle_button.isEnabled():
-                self.record_toggle_button.setEnabled(False)
-        elif save_failed:
-            if self.record_toggle_button.text() != "Retry Save…":
-                self.record_toggle_button.setText("Retry Save…")
-            if not self.record_toggle_button.isEnabled():
-                self.record_toggle_button.setEnabled(True)
-        elif rec_on:
-            if self.record_toggle_button.text() != "■ Stop Rec":
-                self.record_toggle_button.setText("■ Stop Rec")
-            if not self.record_toggle_button.isEnabled():
-                self.record_toggle_button.setEnabled(True)
-        else:
-            if self.record_toggle_button.text() != "● Record":
-                self.record_toggle_button.setText("● Record")
-            allow_rec = not self._replay_mode and not self._standalone_replay_only
-            if self.record_toggle_button.isEnabled() != allow_rec:
-                self.record_toggle_button.setEnabled(allow_rec)
+    def _compute_recording_state(self) -> str:
+        if self._is_save_worker_inflight():
+            return "saving"
+        if self._is_save_failed():
+            return "save_failed"
+        if self._is_recording_currently_active():
+            return "recording"
+        if self._replay_mode:
+            return "replay"
+        return "idle"
+
+    def _sync_record_state_ui(self, *, force_style: bool = False) -> None:
+        state = self._compute_recording_state()
+        labels = {
+            "saving": "Saving .gteg…",
+            "save_failed": "Save failed · Retry in top bar",
+            "recording": "● Recording .gteg",
+            "replay": "Replay (.gteg)",
+            "idle": "Record via top bar ●",
+        }
+        tips = {
+            "saving": "Finalizing and enriching .gteg archive…",
+            "save_failed": "Save failed — click the top-bar Record EEG button to choose a new destination.",
+            "recording": "Recording .gteg EEG, 8–12 Hz spectrogram, and Target Alpha Bandpower gameplay.",
+            "replay": "Viewing recorded .gteg replay (live recording disabled).",
+            "idle": "Recording is controlled via the top-bar Record EEG button.",
+        }
+        text = labels[state]
+        self._recording_state = state
+        if self.recording_status_label.text() != text:
+            self.recording_status_label.setText(text)
+        self.recording_status_label.setToolTip(tips[state])
+        prev_prop = self.recording_status_label.property("recState")
+        if prev_prop != state or force_style:
+            self.recording_status_label.setProperty("recState", state)
+            style = self.recording_status_label.style()
+            if style is not None:
+                style.unpolish(self.recording_status_label)
+                style.polish(self.recording_status_label)
+            self.recording_status_label.update()
 
     def drain_raw_queue(self, *, update_engine: bool = True) -> tuple[list[AlphaEstimate], Optional[ArtifactStatus]]:
         """Drain queued raw frames in exact 250 Hz sample order (thread-safe via `_dsp_lock`)."""
@@ -903,7 +957,7 @@ class DoodleJumpWorkspace(QWidget):
         self.calibrate_button.setText("Calibrate (20 s)")
         self.stop_trial_button.setEnabled(True)
         self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
-        ring_state = "concentric ring hidden" if norm_c == "without_aid" else "concentric ring visible"
+        ring_state = "Target Alpha Bandpower masked" if norm_c == "without_aid" else "Target Alpha Bandpower visible"
         self.status_note.setText(
             f"Press #{press_ev.press_index}: {pid} · {press_ev.button_label} #{press_ev.condition_attempt} "
             f"({dur:.0f} s, {ring_state})"
@@ -1038,12 +1092,12 @@ class DoodleJumpWorkspace(QWidget):
         return self.export_active_runs_json(Path(path))
 
     def toggle_recording(self) -> None:
-        """Start or stop `.gteg` recording (capturing EEG + spectrogram + concentric-ring gameplay)."""
+        """Start or stop `.gteg` recording (capturing EEG + spectrogram + Target Alpha Bandpower gameplay)."""
         if self._standalone_replay_only or self._replay_mode:
             return
         if self._on_toggle_record_cb is not None:
             self._on_toggle_record_cb()
-        self._sync_record_button_ui()
+        self._sync_record_state_ui()
 
     def start_round(self) -> None:
         if self._standalone_replay_only:
@@ -1072,21 +1126,6 @@ class DoodleJumpWorkspace(QWidget):
         self.status_note.setText("Round live! Raise posterior 8–12 Hz alpha for stronger jumps.")
         self.log_debug_event("ROUND_START", f"round={r_idx} baseline={b_uv2:.2f} target={t_uv2:.2f} sensitivity={sens}")
 
-    def start_round_and_record(self) -> None:
-        if self._standalone_replay_only:
-            return
-        if self._replay_mode:
-            self.exit_replay_mode()
-        if self._on_start_record_cb is not None:
-            self._on_start_record_cb()
-            rec_active = self.tape.recording or (
-                bool(self._is_recording_active_cb()) if self._is_recording_active_cb is not None else False
-            )
-            if not rec_active:
-                self.status_note.setText("Recording not started — round cancelled.")
-                return
-        self.start_round()
-
     def toggle_pause(self) -> None:
         if self._replay_mode:
             self._toggle_replay_play()
@@ -1106,6 +1145,7 @@ class DoodleJumpWorkspace(QWidget):
         self, path: Path | str, start_mono_s: float, *, initial_sample_index: int = 0
     ) -> None:
         init_idx = max(0, int(initial_sample_index))
+        self._saving_sealed = False
         with self._dsp_lock:
             self._live_recorder_session = True
             self._latest_rec_sample_idx = init_idx
@@ -1130,8 +1170,13 @@ class DoodleJumpWorkspace(QWidget):
             snap = self.engine.snapshot(start_mono_s, recorded_sample_index=init_idx)
             self.tape.record_game_state(snap, force=True)
         self.replay_button.setEnabled(False)
-        self._sync_record_button_ui()
+        self._sync_record_state_ui()
         self.log_debug_event("RECORD_START", f"path={path}")
+
+    def on_recording_sealed(self, _reason: str = "") -> None:
+        self._saving_sealed = True
+        self.replay_button.setEnabled(False)
+        self._sync_record_state_ui()
 
     def capture_immutable_save_payload(
         self, *, stop_event_phase: str = "GAME_RECORD_STOP"
@@ -1189,7 +1234,7 @@ class DoodleJumpWorkspace(QWidget):
         return None
 
     def replay_gteg_session(self, gteg_path: Path | str) -> bool:
-        """Start synchronized `.gteg` EEG + `8–12 Hz` spectrogram + concentric-ring gameplay replay."""
+        """Start synchronized `.gteg` EEG + `8–12 Hz` spectrogram + Target Alpha Bandpower gameplay replay."""
         if self._is_host_recording_busy():
             raise RuntimeError("Cannot load .gteg replay while a recording is active or saving.")
         target = Path(gteg_path).expanduser().resolve()
@@ -1233,7 +1278,7 @@ class DoodleJumpWorkspace(QWidget):
         background: bool = False,
         open_after: bool = False,
     ) -> Optional[dict[str, Any]]:
-        """Render `.mp4` video of `.gteg` + `8–12 Hz` spectrogram + concentric-ring gameplay."""
+        """Render `.mp4` video of `.gteg` + `8–12 Hz` spectrogram + Target Alpha Bandpower gameplay."""
         src = Path(gteg_path).expanduser().resolve()
         if not src.is_file():
             raise FileNotFoundError(f".gteg file not found: {src}")
@@ -1334,7 +1379,13 @@ class DoodleJumpWorkspace(QWidget):
         self._deterministic_render_mode = flag
         if flag:
             self._tick_timer.stop()
-            for surface in (self.alpha_hud, self.controls_card, self.runs_card, self.replay_bar):
+            for surface in (
+                self.side_container,
+                self.alpha_hud,
+                self.controls_card,
+                self.runs_card,
+                self.replay_bar,
+            ):
                 surf_timer = getattr(surface, "_timer", None)
                 if surf_timer is not None and callable(getattr(surf_timer, "stop", None)):
                     surf_timer.stop()
@@ -1411,7 +1462,6 @@ class DoodleJumpWorkspace(QWidget):
         live_controls_ok = bool(show_replay_bar) and not self._standalone_replay_only
         self.calibrate_button.setEnabled(live_controls_ok)
         self.start_button.setEnabled(live_controls_ok)
-        self.start_record_button.setEnabled(live_controls_ok)
         self.without_aid_button.setEnabled(live_controls_ok)
         self.with_aid_button.setEnabled(live_controls_ok)
         self.stop_trial_button.setEnabled(False)
@@ -1421,7 +1471,7 @@ class DoodleJumpWorkspace(QWidget):
             self.tilt_checkbox, self.set_neutral_button, self.clear_runs_button,
         ):
             w.setEnabled(False)
-        self._sync_record_button_ui()
+        self._sync_record_state_ui()
         self._refresh_runs_ui(runs_override=timeline.protocol_run_store.runs)
         self.status_note.setText(
             f"{REPLAY_BADGE_TEXT} · {label_name} (source={timeline.source_mode}, {len(timeline.states)} frames)"
@@ -1642,7 +1692,7 @@ class DoodleJumpWorkspace(QWidget):
             self.replay_bar.hide()
             if not self._standalone_replay_only:
                 for w in (
-                    self.calibrate_button, self.start_button, self.start_record_button,
+                    self.calibrate_button, self.start_button,
                     self.without_aid_button, self.with_aid_button,
                     self.participant_combo, self.next_participant_button,
                     self.alpha_hud.mode_combo, self.guard_combo, self.sensitivity_combo,
@@ -1650,7 +1700,7 @@ class DoodleJumpWorkspace(QWidget):
                 ):
                     w.setEnabled(True)
                 self.stop_trial_button.setEnabled(trial_running)
-            self._sync_record_button_ui()
+            self._sync_record_state_ui()
             self._refresh_runs_ui()
             self.canvas.set_snapshot(snap, calibrating_progress=None, dt_s=0.0)
             self.spectrogram_widget.set_spectrogram(live_spec)
@@ -1748,7 +1798,7 @@ class DoodleJumpWorkspace(QWidget):
         rec_busy = self._is_host_recording_busy()
         if self.replay_button.isEnabled() == rec_busy:
             self.replay_button.setEnabled(not rec_busy)
-        self._sync_record_button_ui()
+        self._sync_record_state_ui()
 
         if not self._first_frame_notified and self._valid_rx_frame_count > 0:
             self._first_frame_notified = True

@@ -62,8 +62,9 @@ from PySide6.QtWidgets import (
 import numpy as np
 
 from eeg_colormaps import DEFAULT_SPECTROGRAM_MAP, spectrogram_colormap
+from eeg_controls import CapsuleSwitch, MacComboBox, MacPushButton, native_controls_qss
 from eeg_glass import GlassSurface, prepare_glass_window
-from eeg_materials import material_metrics, material_tokens
+from eeg_materials import MATERIAL_METRICS, material_metrics, material_tokens
 from eeg_nf_dsp import DEFAULT_BASELINE_UV2, POSTERIOR_LABELS
 from eeg_typography import apply_viewer_font, mono_font, ui_font
 
@@ -118,14 +119,27 @@ class _DockedGlassSurface(GlassSurface):
     on offscreen/non-Cocoa hosts).
     """
 
-    def __init__(self, parent: Optional[QWidget] = None, *, radius: int = 14) -> None:
-        super().__init__(parent, radius=radius)
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        *,
+        radius: int = 14,
+        solid: bool = False,
+        flat: bool = False,
+    ) -> None:
+        super().__init__(parent, radius=radius, solid=solid)
+        self._flat = bool(flat)
         self._sources = ()
 
     def set_backdrop(self, *widgets: Any) -> None:  # noqa: ARG002
         self._sources = ()
         self._backdrop = self._backdrop.__class__()
         self.update()
+
+    def paintEvent(self, event: Any) -> None:
+        if self._flat:
+            return
+        super().paintEvent(event)
 
 
 class _CanvasHudOverlay(QFrame):
@@ -173,32 +187,37 @@ class _CanvasHudOverlay(QFrame):
 
 
 def _plugin_stylesheet(t: dict[str, str]) -> str:
-    """Concentric Light/Dark chrome rules matching viewer material tokens."""
+    """Native macOS Light/Dark chrome rules built on shared `native_controls_qss`."""
     m = material_metrics() if callable(material_metrics) else {}
     ctrl_r = int(m.get("controlRadius", 8))
-    focus_w = int(m.get("focusRingWidth", 2))
+    small_r = int(m.get("controlRadiusSmall", 6))
     canvas = t.get("canvas", "#191919")
     label = t.get("label", "#e0e0e0")
     secondary = t.get("secondary", "#b0b0b0")
-    control = t.get("control", "#2b2b2b")
     hairline = t.get("hairline", "#363636")
-    hover = t.get("hover", "#353535")
-    active = t.get("active", "#3f3f3f")
     panel = t.get("panel", "#222222")
     accent = t.get("accent", "#0a84ff")
     record = t.get("record", "#ff716d")
-    primary_fill = t.get("primaryFill", "#0071e3")
-    primary_hover = t.get("primaryHover", "#0068d3")
-    primary_pressed = t.get("primaryPressed", "#005dbd")
     primary_ink = t.get("primaryInk", "#ffffff")
-    return f"""
+    badge_fill = t.get("badgeFill", "#3b3d41")
+    badge_ink = t.get("badgeInk", "#e2e3e6")
+    offline_fill = t.get("offlineFill", "#492c30")
+    offline_ink = t.get("offlineInk", "#f4b5b9")
+    replay_fill = t.get("replayFill", "#332158")
+    replay_ink = t.get("replayInk", "#ddd6fe")
+    return native_controls_qss(t) + f"""
 QWidget#doodleWorkspace {{
     background: {canvas};
 }}
 QWidget#doodleWorkspace QScrollArea#doodleSidePanel,
+QWidget#doodleWorkspace QWidget#doodleSidePanelViewport,
 QWidget#doodleWorkspace QWidget#doodleSideInner {{
     background: transparent;
     border: none;
+}}
+QWidget#doodleWorkspace QFrame#inspectorRule {{
+    border: none;
+    background: {hairline};
 }}
 QWidget#doodleWorkspace QScrollBar:vertical {{
     background: transparent;
@@ -230,6 +249,7 @@ QWidget#doodleWorkspace QLabel[role="secondary"] {{
     color: {secondary};
 }}
 QWidget#doodleWorkspace QLabel[role="section"] {{
+    font-size: 12px;
     font-weight: 600;
 }}
 QWidget#doodleWorkspace QFrame#nfCanvasHud QLabel {{
@@ -255,68 +275,10 @@ QWidget#doodleWorkspace QFrame#nfCanvasHud QPushButton#nfHudFoldBtn:hover {{
 QWidget#doodleWorkspace QFrame#nfCanvasHud QPushButton#nfHudFoldBtn:pressed {{
     background: rgba(15, 23, 42, 240);
 }}
+QWidget#doodleWorkspace MacPushButton#nfSidebarFoldBtn,
 QWidget#doodleWorkspace QPushButton#nfSidebarFoldBtn {{
     padding: 1px 6px;
     font-weight: 700;
-}}
-QWidget#doodleWorkspace QCheckBox {{
-    color: {label};
-    spacing: 6px;
-}}
-QWidget#doodleWorkspace QPushButton,
-QWidget#doodleWorkspace QComboBox {{
-    background: {control};
-    border: 1px solid {hairline};
-    border-radius: {ctrl_r}px;
-    color: {label};
-    padding: 5px 10px;
-}}
-QWidget#doodleWorkspace QPushButton:hover,
-QWidget#doodleWorkspace QComboBox:hover {{
-    background: {hover};
-}}
-QWidget#doodleWorkspace QPushButton:pressed,
-QWidget#doodleWorkspace QPushButton:checked {{
-    background: {active};
-}}
-QWidget#doodleWorkspace QPushButton:disabled {{
-    color: {secondary};
-}}
-QWidget#doodleWorkspace QPushButton[accent="primary"] {{
-    background: {primary_fill};
-    border: 1px solid {primary_hover};
-    color: {primary_ink};
-    font-weight: 600;
-}}
-QWidget#doodleWorkspace QPushButton[accent="primary"]:hover {{
-    background: {primary_hover};
-}}
-QWidget#doodleWorkspace QPushButton[accent="primary"]:pressed {{
-    background: {primary_pressed};
-}}
-QWidget#doodleWorkspace QPushButton[accent="record"] {{
-    background: {record};
-    border: 1px solid {record};
-    color: #ffffff;
-    font-weight: 600;
-}}
-QWidget#doodleWorkspace QPushButton[accent="without_aid"] {{
-    background: #1d4ed8;
-    border: 1px solid #2563eb;
-    color: #ffffff;
-    font-weight: 600;
-}}
-QWidget#doodleWorkspace QPushButton[accent="without_aid"]:hover {{
-    background: #2563eb;
-}}
-QWidget#doodleWorkspace QPushButton[accent="with_aid"] {{
-    background: #0f766e;
-    border: 1px solid #14b8a6;
-    color: #ffffff;
-    font-weight: 600;
-}}
-QWidget#doodleWorkspace QPushButton[accent="with_aid"]:hover {{
-    background: #0d9488;
 }}
 QWidget#doodleWorkspace QListWidget#nfChronoRunList {{
     background: {panel};
@@ -327,21 +289,11 @@ QWidget#doodleWorkspace QListWidget#nfChronoRunList {{
 }}
 QWidget#doodleWorkspace QListWidget#nfChronoRunList::item {{
     padding: 3px 5px;
-    border-radius: 5px;
+    border-radius: 6px;
 }}
 QWidget#doodleWorkspace QListWidget#nfChronoRunList::item:selected {{
     background: {accent};
-    color: #ffffff;
-}}
-QWidget#doodleWorkspace QPushButton:focus,
-QWidget#doodleWorkspace QComboBox:focus,
-QWidget#doodleWorkspace QCheckBox:focus {{
-    border: {focus_w}px solid {accent};
-}}
-QWidget#doodleWorkspace QComboBox QAbstractItemView {{
-    background: {panel};
-    color: {label};
-    selection-background-color: {accent};
+    color: {primary_ink};
 }}
 QWidget#doodleWorkspace QLabel#nfReplayBadge {{
     background: {REPLAY_FILL_HEX};
@@ -353,6 +305,38 @@ QWidget#doodleWorkspace QLabel#nfReplayBadge {{
 QWidget#doodleWorkspace QLabel#nfSignalPill {{
     border-radius: 9px;
     padding: 2px 8px;
+    font-weight: 600;
+}}
+QWidget#doodleWorkspace QLabel#nfRecStatusPill {{
+    background: {panel};
+    border: 1px solid {hairline};
+    border-radius: {small_r}px;
+    color: {secondary};
+    padding: 2px 8px;
+    font-weight: 500;
+}}
+QWidget#doodleWorkspace QLabel#nfRecStatusPill[recState="recording"] {{
+    background: {offline_fill};
+    border: 1px solid {record};
+    color: {offline_ink};
+    font-weight: 600;
+}}
+QWidget#doodleWorkspace QLabel#nfRecStatusPill[recState="saving"] {{
+    background: {badge_fill};
+    border: 1px solid {hairline};
+    color: {badge_ink};
+    font-weight: 600;
+}}
+QWidget#doodleWorkspace QLabel#nfRecStatusPill[recState="save_failed"] {{
+    background: {offline_fill};
+    border: 1px solid {offline_ink};
+    color: {offline_ink};
+    font-weight: 600;
+}}
+QWidget#doodleWorkspace QLabel#nfRecStatusPill[recState="replay"] {{
+    background: {replay_fill};
+    border: 1px solid {hairline};
+    color: {replay_ink};
     font-weight: 600;
 }}
 """
@@ -490,20 +474,22 @@ class PosteriorAlphaHud(_DockedGlassSurface):
     channelModeChanged = Signal(str)
     foldRequested = Signal()
 
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent, radius=14)
+    def __init__(self, parent: Optional[QWidget] = None, *, flat: bool = False) -> None:
+        super().__init__(parent, radius=14, flat=flat)
         self._light: bool = False
+        ctrl_compact = int(MATERIAL_METRICS["controlHeightCompact"])
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 7, 10, 7)
-        layout.setSpacing(4)
+        layout.setContentsMargins(0, 2, 0, 2) if flat else layout.setContentsMargins(10, 7, 10, 7)
+        layout.setSpacing(5)
 
         header = QHBoxLayout()
         header.setSpacing(4)
         self.title_label = QLabel("Posterior Alpha · 10 Hz")
-        self.title_label.setFont(ui_font(11, QFont.Weight.DemiBold))
+        self.title_label.setProperty("role", "section")
+        self.title_label.setFont(ui_font(12, QFont.Weight.DemiBold))
         self.title_label.setMinimumWidth(
-            QFontMetrics(self.title_label.font()).horizontalAdvance("Posterior Alpha · 10 Hz") + 2
+            QFontMetrics(self.title_label.font()).horizontalAdvance("Posterior Alpha · 10 Hz") + 4
         )
         header.addWidget(self.title_label)
         header.addStretch(1)
@@ -514,7 +500,7 @@ class PosteriorAlphaHud(_DockedGlassSurface):
         self.signal_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         header.addWidget(self.signal_pill)
 
-        self.fold_button = QPushButton("▸")
+        self.fold_button = MacPushButton("▸")
         self.fold_button.setObjectName("nfSidebarFoldBtn")
         self.fold_button.setFont(ui_font(11, QFont.Weight.Bold))
         self.fold_button.setFixedSize(22, 20)
@@ -532,7 +518,8 @@ class PosteriorAlphaHud(_DockedGlassSurface):
         mode_lbl.setFont(ui_font(11))
         mode_row.addWidget(mode_lbl)
 
-        self.mode_combo = QComboBox()
+        self.mode_combo = MacComboBox()
+        self.mode_combo.setFixedHeight(ctrl_compact)
         self.mode_combo.setFont(ui_font(11))
         self.mode_combo.addItem("Oz (Ch 7 · lsl_oz)", "oz")
         self.mode_combo.addItem("PO7 + Oz + PO8 Mean", "posterior_mean")
@@ -712,6 +699,7 @@ class _PopoutWindow(QMainWindow):
 
 def populate_replay_bar(ws: Any) -> _DockedGlassSurface:
     """Build the docked `.gteg` replay transport bar and bind attributes onto ``ws``."""
+    ctrl_compact = int(MATERIAL_METRICS["controlHeightCompact"])
     bar = _DockedGlassSurface(radius=14)
     rep_lay = QHBoxLayout(bar)
     rep_lay.setContentsMargins(10, 6, 10, 6)
@@ -720,7 +708,8 @@ def populate_replay_bar(ws: Any) -> _DockedGlassSurface:
     ws.replay_mode_banner.setObjectName("nfReplayBadge")
     ws.replay_mode_banner.setFont(ui_font(11, QFont.Weight.Bold))
     rep_lay.addWidget(ws.replay_mode_banner)
-    ws.replay_play_btn = QPushButton("Pause")
+    ws.replay_play_btn = MacPushButton("Pause")
+    ws.replay_play_btn.setFixedHeight(ctrl_compact)
     ws.replay_play_btn.setFont(ui_font(12))
     ws.replay_play_btn.clicked.connect(ws._toggle_replay_play)
     rep_lay.addWidget(ws.replay_play_btn)
@@ -731,7 +720,8 @@ def populate_replay_bar(ws: Any) -> _DockedGlassSurface:
     ws.replay_pos_label = QLabel("0 / 0")
     ws.replay_pos_label.setFont(mono_font(11))
     rep_lay.addWidget(ws.replay_pos_label)
-    ws.replay_exit_btn = QPushButton("Exit Replay")
+    ws.replay_exit_btn = MacPushButton("Exit Replay")
+    ws.replay_exit_btn.setFixedHeight(ctrl_compact)
     ws.replay_exit_btn.setFont(ui_font(12))
     ws.replay_exit_btn.clicked.connect(ws.exit_replay_mode)
     rep_lay.addWidget(ws.replay_exit_btn)
@@ -930,14 +920,17 @@ class PulseSpectrogramWidget(QWidget):
 
 
 def populate_controls_card(ws: Any) -> _DockedGlassSurface:
-    """Build the right-hand Session & Concentric Aid Trials glass card and bind attributes onto ``ws``."""
-    card = _DockedGlassSurface(radius=14)
-    card.setFixedWidth(284)
-    ctrl = QVBoxLayout(card)
-    ctrl.setContentsMargins(10, 7, 10, 7)
-    ctrl.setSpacing(4)
+    """Build the right-hand Session & Trials inspector section and bind attributes onto ``ws``."""
+    ctrl_h = int(MATERIAL_METRICS["controlHeight"])
+    ctrl_compact = int(MATERIAL_METRICS["controlHeightCompact"])
+    pill_h = int(MATERIAL_METRICS["pillHeight"])
 
-    ctrl_title = QLabel("Concentric Aid Trials & Session")
+    card = _DockedGlassSurface(radius=14, flat=True)
+    ctrl = QVBoxLayout(card)
+    ctrl.setContentsMargins(0, 2, 0, 2)
+    ctrl.setSpacing(6)
+
+    ctrl_title = QLabel("Session & Trials")
     ctrl_title.setProperty("role", "section")
     ctrl_title.setFont(ui_font(12, QFont.Weight.DemiBold))
     ctrl.addWidget(ctrl_title)
@@ -948,41 +941,45 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
     part_lbl.setProperty("role", "secondary")
     part_lbl.setFont(ui_font(11))
     part_row.addWidget(part_lbl)
-    ws.participant_combo = QComboBox()
+    ws.participant_combo = MacComboBox()
     ws.participant_combo.setEditable(True)
+    ws.participant_combo.setFixedHeight(ctrl_compact)
     ws.participant_combo.setFont(ui_font(11))
     ws.participant_combo.addItems(["P1"])
     ws.participant_combo.currentTextChanged.connect(ws._on_participant_changed)
     part_row.addWidget(ws.participant_combo, 1)
-    ws.next_participant_button = QPushButton("+ Next")
+    ws.next_participant_button = MacPushButton("+ Next")
+    ws.next_participant_button.setFixedHeight(ctrl_compact)
     ws.next_participant_button.setFont(ui_font(11))
     ws.next_participant_button.setToolTip("Add and select next participant (P2, P3, …)")
     ws.next_participant_button.clicked.connect(ws.add_next_participant)
     part_row.addWidget(ws.next_participant_button)
     ctrl.addLayout(part_row)
 
-    ws.calibrate_button = QPushButton("Calibrate (20 s)")
+    ws.calibrate_button = MacPushButton("Calibrate (20 s)")
+    ws.calibrate_button.setFixedHeight(ctrl_h)
     ws.calibrate_button.setFont(ui_font(11))
     ws.calibrate_button.clicked.connect(ws.toggle_calibration)
     ctrl.addWidget(ws.calibrate_button)
 
     aid_row = QHBoxLayout()
     aid_row.setSpacing(5)
-    ws.without_aid_button = QPushButton("Without Aid")
-    ws.without_aid_button.setProperty("accent", "without_aid")
-    ws.without_aid_button.setFont(ui_font(11, QFont.Weight.DemiBold))
-    ws.without_aid_button.setToolTip("Start 60 s run with right-bottom concentric ring masked (unlimited attempts)")
+    ws.without_aid_button = MacPushButton("Without Aid")
+    ws.without_aid_button.setFixedHeight(ctrl_h)
+    ws.without_aid_button.setFont(ui_font(11, QFont.Weight.Medium))
+    ws.without_aid_button.setToolTip("Start 60 s run with Target Alpha Bandpower masked (unlimited attempts)")
     ws.without_aid_button.clicked.connect(ws.start_without_aid_trial)
     aid_row.addWidget(ws.without_aid_button, 1)
 
-    ws.with_aid_button = QPushButton("With Aid")
-    ws.with_aid_button.setProperty("accent", "with_aid")
-    ws.with_aid_button.setFont(ui_font(11, QFont.Weight.DemiBold))
-    ws.with_aid_button.setToolTip("Start 60 s run with right-bottom concentric target ring visible (unlimited attempts)")
+    ws.with_aid_button = MacPushButton("With Aid")
+    ws.with_aid_button.setFixedHeight(ctrl_h)
+    ws.with_aid_button.setFont(ui_font(11, QFont.Weight.Medium))
+    ws.with_aid_button.setToolTip("Start 60 s run with Target Alpha Bandpower visible (unlimited attempts)")
     ws.with_aid_button.clicked.connect(ws.start_with_aid_trial)
     aid_row.addWidget(ws.with_aid_button, 1)
 
-    ws.stop_trial_button = QPushButton("Stop")
+    ws.stop_trial_button = MacPushButton("Stop")
+    ws.stop_trial_button.setFixedHeight(ctrl_h)
     ws.stop_trial_button.setFont(ui_font(11))
     ws.stop_trial_button.setToolTip("Cancel the active Without-Aid / With-Aid trial")
     ws.stop_trial_button.clicked.connect(ws.stop_aid_trial)
@@ -991,52 +988,50 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
 
     row_start = QHBoxLayout()
     row_start.setSpacing(5)
-    ws.start_button = QPushButton("Start Round")
-    ws.start_button.setProperty("accent", "primary")
-    ws.start_button.setFont(ui_font(11))
+    ws.start_button = MacPushButton("Start Round")
+    ws.start_button.setFixedHeight(ctrl_h)
+    ws.start_button.setFont(ui_font(11, QFont.Weight.Medium))
     ws.start_button.clicked.connect(ws.start_round)
     row_start.addWidget(ws.start_button, 1)
-    ws.start_record_button = QPushButton("Start + Record")
-    ws.start_record_button.setProperty("accent", "record")
-    ws.start_record_button.setFont(ui_font(11))
-    ws.start_record_button.clicked.connect(ws.start_round_and_record)
-    row_start.addWidget(ws.start_record_button, 1)
-    ctrl.addLayout(row_start)
 
-    rec_rep_row = QHBoxLayout()
-    rec_rep_row.setSpacing(5)
-    ws.record_toggle_button = QPushButton("● Record")
-    ws.record_toggle_button.setProperty("accent", "record")
-    ws.record_toggle_button.setFont(ui_font(11, QFont.Weight.DemiBold))
-    ws.record_toggle_button.setToolTip("Record .gteg EEG + 8–12 Hz spectrogram + concentric-ring gameplay")
-    ws.record_toggle_button.clicked.connect(ws.toggle_recording)
-    rec_rep_row.addWidget(ws.record_toggle_button, 1)
-
-    ws.replay_button = QPushButton("Replay .gteg")
+    ws.replay_button = MacPushButton("Replay .gteg")
+    ws.replay_button.setFixedHeight(ctrl_h)
     ws.replay_button.setFont(ui_font(11))
-    ws.replay_button.setToolTip("Replay recorded .gteg EEG, 8–12 Hz spectrogram, and concentric-ring gameplay")
+    ws.replay_button.setToolTip("Replay recorded .gteg EEG, 8–12 Hz spectrogram, and Target Alpha Bandpower gameplay")
     ws.replay_button.clicked.connect(ws._open_replay_dialog)
-    rec_rep_row.addWidget(ws.replay_button, 1)
+    row_start.addWidget(ws.replay_button, 1)
 
-    ws.export_video_button = QPushButton("Video")
+    ws.export_video_button = MacPushButton("Video")
+    ws.export_video_button.setFixedHeight(ctrl_h)
     ws.export_video_button.setFont(ui_font(11))
     ws.export_video_button.setToolTip("Render & replay .mp4 video of recorded .gteg + spectrogram + gameplay")
     ws.export_video_button.clicked.connect(ws._open_export_video_dialog)
-    rec_rep_row.addWidget(ws.export_video_button)
-    ctrl.addLayout(rec_rep_row)
+    row_start.addWidget(ws.export_video_button)
+    ctrl.addLayout(row_start)
+
+    ws.recording_status_label = QLabel("Record via top bar ●")
+    ws.recording_status_label.setObjectName("nfRecStatusPill")
+    ws.recording_status_label.setProperty("recState", "idle")
+    ws.recording_status_label.setFixedHeight(pill_h)
+    ws.recording_status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    ws.recording_status_label.setFont(ui_font(10, QFont.Weight.Medium))
+    ws.recording_status_label.setToolTip("Recording is controlled via the top-bar Record EEG button.")
+    ctrl.addWidget(ws.recording_status_label)
 
     tilt_row = QHBoxLayout()
     tilt_row.setSpacing(4)
-    ws.tilt_checkbox = QCheckBox("Headset Tilt")
+    ws.tilt_checkbox = CapsuleSwitch("Headset Tilt")
     ws.tilt_checkbox.setFont(ui_font(10))
     ws.tilt_checkbox.setToolTip("Optional Unicorn accelerometer left/right roll steering")
     tilt_row.addWidget(ws.tilt_checkbox)
     tilt_row.addStretch()
-    ws.set_neutral_button = QPushButton("Set Neutral")
+    ws.set_neutral_button = MacPushButton("Set Neutral")
+    ws.set_neutral_button.setFixedHeight(ctrl_compact)
     ws.set_neutral_button.setFont(ui_font(10))
     ws.set_neutral_button.clicked.connect(ws.set_tilt_neutral)
     tilt_row.addWidget(ws.set_neutral_button)
-    ws.popout_button = QPushButton("Pop Out")
+    ws.popout_button = MacPushButton("Pop Out")
+    ws.popout_button.setFixedHeight(ctrl_compact)
     ws.popout_button.setFont(ui_font(10))
     ws.popout_button.clicked.connect(ws._handle_popout_clicked)
     tilt_row.addWidget(ws.popout_button)
@@ -1048,7 +1043,8 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
     guard_lbl.setProperty("role", "secondary")
     guard_lbl.setFont(ui_font(10))
     combo_row.addWidget(guard_lbl)
-    ws.guard_combo = QComboBox()
+    ws.guard_combo = MacComboBox()
+    ws.guard_combo.setFixedHeight(ctrl_compact)
     ws.guard_combo.setFont(ui_font(10))
     for text, data in (("Dry-Cap", "dry_cap"), ("Standard", "standard"), ("Dropout-Only", "dropout_only")):
         ws.guard_combo.addItem(text, data)
@@ -1062,7 +1058,8 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
     sens_lbl.setProperty("role", "secondary")
     sens_lbl.setFont(ui_font(10))
     combo_row.addWidget(sens_lbl)
-    ws.sensitivity_combo = QComboBox()
+    ws.sensitivity_combo = MacComboBox()
+    ws.sensitivity_combo.setFixedHeight(ctrl_compact)
     ws.sensitivity_combo.setFont(ui_font(10))
     for text, data in (("Easy", "easy"), ("Balanced", "balanced"), ("Challenge", "challenge")):
         ws.sensitivity_combo.addItem(text, data)
@@ -1083,18 +1080,18 @@ def populate_controls_card(ws: Any) -> _DockedGlassSurface:
 
 
 def populate_runs_card(ws: Any) -> _DockedGlassSurface:
-    """Build the Chronological Unlimited Run Log glass card (`Without Aid` / `With Aid` in time order)."""
-    card = _DockedGlassSurface(radius=14)
-    card.setFixedWidth(284)
+    """Build the Chronological Unlimited Run Log section (`Without Aid` / `With Aid` in time order)."""
+    ctrl_compact = int(MATERIAL_METRICS["controlHeightCompact"])
+    card = _DockedGlassSurface(radius=14, flat=True)
     lay = QVBoxLayout(card)
-    lay.setContentsMargins(10, 7, 10, 7)
-    lay.setSpacing(4)
+    lay.setContentsMargins(0, 2, 0, 2)
+    lay.setSpacing(6)
 
     hdr_row = QHBoxLayout()
     hdr_row.setSpacing(4)
-    title = QLabel("Chronological Runs (Time Order)")
+    title = QLabel("Chronological Runs")
     title.setProperty("role", "section")
-    title.setFont(ui_font(11, QFont.Weight.DemiBold))
+    title.setFont(ui_font(12, QFont.Weight.DemiBold))
     hdr_row.addWidget(title)
     hdr_row.addStretch()
     lay.addLayout(hdr_row)
@@ -1114,19 +1111,22 @@ def populate_runs_card(ws: Any) -> _DockedGlassSurface:
 
     exp_row = QHBoxLayout()
     exp_row.setSpacing(5)
-    ws.export_runs_csv_button = QPushButton("CSV")
+    ws.export_runs_csv_button = MacPushButton("CSV")
+    ws.export_runs_csv_button.setFixedHeight(ctrl_compact)
     ws.export_runs_csv_button.setFont(ui_font(10))
     ws.export_runs_csv_button.setToolTip("Export all chronological Without-Aid / With-Aid runs to CSV")
     ws.export_runs_csv_button.clicked.connect(ws._export_runs_csv_dialog)
     exp_row.addWidget(ws.export_runs_csv_button, 1)
 
-    ws.export_runs_json_button = QPushButton("JSON")
+    ws.export_runs_json_button = MacPushButton("JSON")
+    ws.export_runs_json_button.setFixedHeight(ctrl_compact)
     ws.export_runs_json_button.setFont(ui_font(10))
     ws.export_runs_json_button.setToolTip("Export all chronological Without-Aid / With-Aid runs & button presses to JSON")
     ws.export_runs_json_button.clicked.connect(ws._export_runs_json_dialog)
     exp_row.addWidget(ws.export_runs_json_button, 1)
 
-    ws.clear_runs_button = QPushButton("Clear")
+    ws.clear_runs_button = MacPushButton("Clear")
+    ws.clear_runs_button.setFixedHeight(ctrl_compact)
     ws.clear_runs_button.setFont(ui_font(10))
     ws.clear_runs_button.setToolTip("Clear chronological run log")
     ws.clear_runs_button.clicked.connect(ws.clear_recorded_runs)

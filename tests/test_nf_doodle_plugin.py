@@ -822,20 +822,25 @@ with tempfile.TemporaryDirectory() as td:
     assert plugin.is_popped_out is False
     assert viewer.pages.currentWidget() is ws
 
-    # 5. Full recording lifecycle via the combined "Start + Record" button:
-    #    cancelled save dialog leaves game idle; accepted path starts recording & logs exact 1 ROUND_START!
+    # 5. Full recording lifecycle via the unified top-bar Record button + separate Start Round:
+    #    cancelled save dialog leaves recording idle; accepted path starts recording, and Start Round logs exact 1 ROUND_START!
     from unittest.mock import patch as _rec_patch
 
+    assert not hasattr(ws, "start_record_button")
+    assert not hasattr(ws, "record_toggle_button")
     gteg_out = td_path / "plugin_recorded.gteg"
     viewer.recording.set_input_available(True)
     with _rec_patch.object(viewer.recording, "choose_file", return_value=None):
-        ws.start_record_button.click()
-    assert ws.engine.state == "idle", f"Cancelled Start + Record should keep game idle, got {ws.engine.state!r}"
+        viewer.record_button.click()
+    assert ws.engine.state == "idle", f"Cancelled top-bar Record should keep game idle, got {ws.engine.state!r}"
     assert buf.recorder.recording is False
+    assert ws.recording_state == "idle"
 
     with _rec_patch.object(viewer.recording, "choose_file", return_value=gteg_out):
-        ws.start_record_button.click()
+        viewer.record_button.click()
     assert buf.recorder.recording is True
+    assert ws.recording_state == "recording"
+    ws.start_button.click()
     assert ws.engine.state == "playing"
 
     t0 = time.monotonic()
@@ -879,7 +884,7 @@ with tempfile.TemporaryDirectory() as td:
     assert n_states >= 1
     assert has_alpha is True
     assert has_game_meta is True
-    assert n_round_starts == 1, f"Expected exact 1 ROUND_START from Start + Record, got {n_round_starts}"
+    assert n_round_starts == 1, f"Expected exact 1 ROUND_START from Start Round, got {n_round_starts}"
     assert plugin.last_enriched_gteg == gteg_out
 
     # 6. Load recorded .gteg into in-plugin Replay mode & deterministic render mode

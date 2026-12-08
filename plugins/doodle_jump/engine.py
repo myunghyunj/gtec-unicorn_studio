@@ -89,7 +89,7 @@ SENSITIVITY_PRESETS: dict[str, tuple[float, float]] = {
     "balanced": (0.85, 0.70),   # default; full boost at 1.55x baseline
     "challenge": (0.95, 0.95),  # full boost at 1.90x baseline
 }
-ENGINE_VERSION: str = "1.2.1"
+ENGINE_VERSION: str = "1.3.0"
 RING_RADIUS_EMA_WEIGHT: float = 0.36
 
 

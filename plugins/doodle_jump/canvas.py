@@ -112,6 +112,7 @@ class DoodleJumpCanvas(QWidget):
             "platforms": [[1, 158.0, 40.0, 104.0, "normal"]],
         }
         self._concentric_ring_rect: QRectF = QRectF()
+        self._play_rect: QRectF = QRectF()
         self._replay_mode: bool = False
         self._render_mode: bool = False
         self._calibrating_progress: Optional[float] = None
@@ -132,6 +133,10 @@ class DoodleJumpCanvas(QWidget):
         # Floating translucent QFrame top HUD overlay (NOT GlassSurface, so Cocoa
         # behind-window clearing never punches a hole through the opaque 60 fps canvas)
         self.top_hud = _CanvasHudOverlay(self, radius=14)
+        self.top_hud.setStyleSheet(
+            "QFrame#nfCanvasHud QLabel { background: transparent; border: none; color: #F8FAFC; } "
+            'QFrame#nfCanvasHud QLabel[role="secondary"] { color: #CBD5E1; }'
+        )
         self._hud_root = QVBoxLayout(self.top_hud)
         self._hud_root.setContentsMargins(12, 6, 12, 6)
         self._hud_root.setSpacing(4)
@@ -215,6 +220,10 @@ class DoodleJumpCanvas(QWidget):
         return QRectF(self._concentric_ring_rect)
 
     @property
+    def play_rect(self) -> QRectF:
+        return QRectF(self._play_rect)
+
+    @property
     def aid_visible(self) -> bool:
         return bool(self._snapshot.get("aid_visible", True))
 
@@ -283,10 +292,10 @@ class DoodleJumpCanvas(QWidget):
                 bg_hex = "#065F46"
             elif trial_mode == "without_aid":
                 badge_txt = f"{pid} · {btn_lbl} #{attempt} · {rem_s:4.1f}s"
-                bg_hex = "#1E40AF"
+                bg_hex = "#334155"
             else:
                 badge_txt = f"{pid} · {btn_lbl} #{attempt} · {rem_s:4.1f}s"
-                bg_hex = "#0F766E"
+                bg_hex = "#065F46"
             self.trial_badge.setText(badge_txt)
             self.trial_badge.setStyleSheet(
                 f"QLabel#nfTrialBadge {{ background: {bg_hex}; color: #F8FAFC; "
@@ -510,37 +519,53 @@ class DoodleJumpCanvas(QWidget):
         avail_w = max(80.0, vw - 24.0)
         avail_h = max(120.0, vh - top_pad - bot_pad)
 
-        # Right-bottom Concentric Alpha Target Ring (`동심원`) geometry
-        ring_margin = 12.0
-        ring_side = max(124.0, min(214.0, min(vw * 0.27, avail_h * 0.50)))
-        ring_w = ring_side
-        ring_h = min(max(136.0, avail_h), ring_side + 28.0)
-        ring_rect = QRectF(
-            max(ring_margin, vw - ring_w - ring_margin),
-            max(top_pad, vh - ring_h - ring_margin),
-            ring_w,
-            ring_h,
+        # Bottom-right Target Alpha Bandpower ring geometry (flush right & bottom edges)
+        ring_in_uv2 = max(0.1, _safe_float(snap.get("ring_in_uv2"), 11.3))
+        ring_out_uv2 = max(ring_in_uv2 * 1.1, _safe_float(snap.get("ring_out_uv2"), 25.0))
+        hdr_req_w = float(
+            QFontMetrics(ui_font(10, QFont.Weight.Bold)).horizontalAdvance("Target Alpha Bandpower")
         )
+        foot_req_w = float(
+            QFontMetrics(mono_font(9, QFont.Weight.DemiBold)).horizontalAdvance(
+                f"IN TARGET · BOOST [{ring_in_uv2:.1f}–{ring_out_uv2:.1f}]"
+            )
+        )
+        req_w = max(hdr_req_w, foot_req_w) + 16.0
+        min_side = max(188.0, req_w)
+        if vw >= 480.0:
+            ring_side = max(min_side, min(232.0, min(vw * 0.30, avail_h * 0.52)))
+        elif vw < 330.0:
+            ring_side = max(112.0, vw * 0.36)
+        else:
+            ring_side = max(124.0, min(vw * 0.38, max(164.0, avail_h * 0.44)))
+        ring_w = min(vw, ring_side)
+        ring_h = min(max(148.0, avail_h), ring_side + 28.0)
+        ring_left = max(0.0, vw - ring_w)
+        ring_top = max(top_pad, vh - ring_h)
+        if ring_top + ring_h > vh:
+            ring_top = max(0.0, vh - ring_h)
+        ring_rect = QRectF(ring_left, ring_top, vw - ring_left, vh - ring_top)
         self._concentric_ring_rect = ring_rect
 
         # Center Doodle Jump climbing lane cleanly, shifting gently left on narrow viewports
-        # so the right-bottom Concentric Ring never blocks the jumping Doodle monster.
+        # so the right-bottom Target Alpha Bandpower ring never overlaps the playfield.
         lane_max_w = avail_w
-        if vw >= 480.0 and (ring_rect.left() - 22.0) >= 200.0:
+        if (ring_rect.left() - 22.0) >= 150.0:
             # Prefer full height scale when centered fits, otherwise fit comfortably beside ring
             ideal_play_w = world_w * (avail_h / world_h)
             if (vw - ideal_play_w) * 0.5 + ideal_play_w > ring_rect.left() - 10.0:
-                lane_max_w = max(200.0, min(avail_w, ring_rect.left() - 22.0))
+                lane_max_w = max(150.0, min(avail_w, ring_rect.left() - 22.0))
         scale = min(lane_max_w / world_w, avail_h / world_h)
         play_w = world_w * scale
         play_h = world_h * scale
         centered_ox = (vw - play_w) * 0.5
-        if centered_ox + play_w > ring_rect.left() - 10.0 and vw >= 440.0:
+        if centered_ox + play_w > ring_rect.left() - 10.0 and (ring_rect.left() - 22.0) >= 150.0:
             ox = max(12.0, ring_rect.left() - 10.0 - play_w)
         else:
             ox = centered_ox
         oy = top_pad + (avail_h - play_h) * 0.5
         play_rect = QRectF(ox, oy, play_w, play_h)
+        self._play_rect = play_rect
 
         clip = QPainterPath()
         clip.addRoundedRect(play_rect, 14.0, 14.0)
@@ -763,8 +788,8 @@ class DoodleJumpCanvas(QWidget):
             painter.setPen(QPen(QColor("#0a84ff"), 2.0))
             painter.drawRoundedRect(play_rect.adjusted(-1.0, -1.0, 1.0, 1.0), 15.0, 15.0)
 
-        # Paint the Concentric Alpha Target Ring (`동심원`) on the right bottom
-        self._paint_concentric_ring(painter, ring_rect, snap)
+        # Paint the Target Alpha Bandpower ring flush to the bottom-right corner
+        self._paint_concentric_ring(painter, ring_rect, snap, req_w=req_w)
 
     def _paint_center_banner(
         self,
@@ -776,8 +801,45 @@ class DoodleJumpCanvas(QWidget):
         accent: QColor,
         progress: Optional[float] = None,
     ) -> None:
-        bw = max(48.0, min(play_rect.width() - 24.0, 380.0))
-        bh = 112.0 if progress is not None else 86.0
+        bw = max(48.0, min(play_rect.width() - 16.0, 380.0))
+        max_title_w = max(12.0, bw - 20.0)
+        title_font = mono_font(8, QFont.Weight.Bold)
+        for pt in (13, 12, 11, 10, 9, 8):
+            cand = mono_font(pt, QFont.Weight.Bold)
+            if QFontMetrics(cand).horizontalAdvance(title) <= max_title_w:
+                title_font = cand
+                break
+
+        fm_title = QFontMetrics(title_font)
+        title_wraps = fm_title.horizontalAdvance(title) > max_title_w
+        title_flags = int(Qt.AlignmentFlag.AlignCenter)
+        if title_wraps:
+            title_flags |= int(Qt.TextFlag.TextWordWrap)
+            title_h = float(
+                fm_title.boundingRect(
+                    0, 0, max(12, int(math.floor(max_title_w))), 120, title_flags, title
+                ).height()
+                + 4
+            )
+        else:
+            title_h = 24.0
+
+        sub_font = ui_font(11)
+        sub_w = max(12.0, bw - 24.0)
+        fm_sub = QFontMetrics(sub_font)
+        sub_flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
+        sub_needed_h = float(
+            fm_sub.boundingRect(
+                0, 0, max(12, int(math.floor(sub_w))), 240, sub_flags, subtitle
+            ).height()
+            + 4
+        )
+        base_sub_h = 50.0 if progress is not None else 40.0
+        sub_h = max(base_sub_h, sub_needed_h)
+
+        min_bh = 112.0 if progress is not None else 86.0
+        needed_bh = 10.0 + title_h + 2.0 + sub_h + (24.0 if progress is not None else 8.0)
+        bh = min(max(min_bh, needed_bh), max(min_bh, play_rect.height() - 16.0))
         bx = play_rect.center().x() - bw * 0.5
         by = play_rect.center().y() - bh * 0.5
         card = QRectF(bx, by, bw, bh)
@@ -786,20 +848,21 @@ class DoodleJumpCanvas(QWidget):
         painter.setBrush(QColor(11, 22, 40, 224))
         painter.drawRoundedRect(card, 14.0, 14.0)
 
-        painter.setFont(mono_font(13, QFont.Weight.Bold))
+        painter.setFont(title_font)
         painter.setPen(QColor("#F8FAFC"))
         painter.drawText(
-            QRectF(bx + 12.0, by + 10.0, max(12.0, bw - 24.0), 24.0),
-            Qt.AlignmentFlag.AlignCenter,
+            QRectF(bx + 10.0, by + 10.0, max_title_w, title_h),
+            title_flags,
             title,
         )
 
-        painter.setFont(ui_font(11))
+        painter.setFont(sub_font)
         painter.setPen(QColor("#CBD5E1"))
-        sub_h = 50.0 if progress is not None else 40.0
+        sub_top = by + 10.0 + title_h + 2.0
+        avail_sub_h = max(16.0, bh - (sub_top - by) - (22.0 if progress is not None else 8.0))
         painter.drawText(
-            QRectF(bx + 14.0, by + 34.0, max(12.0, bw - 28.0), sub_h),
-            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            QRectF(bx + 12.0, sub_top, sub_w, avail_sub_h),
+            sub_flags,
             subtitle,
         )
 
@@ -822,8 +885,10 @@ class DoodleJumpCanvas(QWidget):
         painter: QPainter,
         ring_rect: QRectF,
         snap: dict[str, Any],
+        *,
+        req_w: float = 188.0,
     ) -> None:
-        """Paint the right-bottom Concentric Alpha Target Ring (`동심원`) with Without-Aid masking."""
+        """Paint the flush bottom-right Target Alpha Bandpower ring with Without-Aid masking."""
         if ring_rect.width() < 64.0 or ring_rect.height() < 64.0:
             return
         painter.save()
@@ -847,43 +912,64 @@ class DoodleJumpCanvas(QWidget):
         ring_in_uv2 = max(0.1, _safe_float(snap.get("ring_in_uv2"), 11.3))
         ring_out_uv2 = max(ring_in_uv2 * 1.1, _safe_float(snap.get("ring_out_uv2"), 25.0))
 
-        # Card container
-        border_col = (
-            QColor("#3B82F6")
-            if not aid_visible
-            else (QColor("#2DD4BF") if (signal_ok and zone == "in_ring") else QColor(148, 163, 184, 110))
-        )
-        painter.setPen(QPen(border_col, 1.4))
-        painter.setBrush(QColor(8, 19, 36, 232))
-        painter.drawRoundedRect(ring_rect, 14.0, 14.0)
-
-        # Header title
-        if not aid_visible or trial_mode == "without_aid":
-            hdr_txt = "WITHOUT AID · 원 가림"
-            hdr_col = QColor("#93C5FD")
-        elif trial_mode == "with_aid":
-            hdr_txt = "WITH AID · 동심원"
-            hdr_col = QColor("#5EEAD4")
+        # Card container: round ONLY the top-left corner so right & bottom stay flush at 90 deg
+        if not aid_visible:
+            border_col = QColor("#00FFA3")
+            border_w = 1.4
+        elif signal_ok and zone == "in_ring":
+            border_col = QColor("#39FF14")
+            border_w = 1.6
         else:
-            hdr_txt = "CONCENTRIC RING · 8–12 Hz"
-            hdr_col = QColor("#E2E8F0")
-        painter.setFont(ui_font(10, QFont.Weight.Bold))
+            border_col = QColor(0, 255, 136, 130)
+            border_w = 1.3
+
+        rx = ring_rect.left()
+        ry = ring_rect.top()
+        rr = ring_rect.right()
+        rb = ring_rect.bottom()
+        r_tl = min(14.0, ring_rect.width() * 0.45, ring_rect.height() * 0.45)
+        card_path = QPainterPath()
+        card_path.moveTo(rx + r_tl, ry)
+        card_path.lineTo(rr, ry)
+        card_path.lineTo(rr, rb)
+        card_path.lineTo(rx, rb)
+        card_path.lineTo(rx, ry + r_tl)
+        card_path.arcTo(QRectF(rx, ry, 2.0 * r_tl, 2.0 * r_tl), 180.0, -90.0)
+        card_path.closeSubpath()
+
+        painter.setPen(QPen(border_col, border_w))
+        painter.setBrush(QColor(8, 19, 36, 236))
+        painter.drawPath(card_path)
+
+        # Header title (always "Target Alpha Bandpower" across all modes)
+        hdr_txt = "Target Alpha Bandpower"
+        if not aid_visible or trial_mode == "without_aid":
+            hdr_col = QColor("#6EFFB8")
+        elif trial_mode == "with_aid":
+            hdr_col = QColor("#39FF14")
+        else:
+            hdr_col = QColor("#80FFBD")
+        hdr_font = ui_font(10, QFont.Weight.Bold)
+        painter.setFont(hdr_font)
         painter.setPen(hdr_col)
-        painter.drawText(
-            QRectF(ring_rect.left() + 8.0, ring_rect.top() + 5.0, ring_rect.width() - 16.0, 16.0),
-            Qt.AlignmentFlag.AlignCenter,
-            hdr_txt,
+        hdr_rect = QRectF(ring_rect.left() + 8.0, ring_rect.top() + 5.0, max(12.0, ring_rect.width() - 16.0), 16.0)
+        fm_hdr = QFontMetrics(hdr_font)
+        hdr_draw = (
+            fm_hdr.elidedText(hdr_txt, Qt.TextElideMode.ElideRight, max(8, int(math.floor(hdr_rect.width()))))
+            if fm_hdr.horizontalAdvance(hdr_txt) > hdr_rect.width()
+            else hdr_txt
         )
+        painter.drawText(hdr_rect, Qt.AlignmentFlag.AlignCenter, hdr_draw)
 
         if not aid_visible:
-            # WITHOUT AID: strictly mask concentric target annulus & live radius circle
+            # WITHOUT AID: strictly mask target annulus & live radius circle
             mask_box = QRectF(
                 ring_rect.left() + 10.0,
                 ring_rect.top() + 24.0,
                 max(24.0, ring_rect.width() - 20.0),
                 max(24.0, ring_rect.height() - 34.0),
             )
-            painter.setPen(QPen(QColor("#64748B"), 1.3, Qt.PenStyle.DashLine))
+            painter.setPen(QPen(QColor(0, 255, 163, 120), 1.3, Qt.PenStyle.DashLine))
             painter.setBrush(QColor(15, 23, 42, 245))
             painter.drawRoundedRect(mask_box, 10.0, 10.0)
 
@@ -901,19 +987,20 @@ class DoodleJumpCanvas(QWidget):
             painter.drawText(
                 QRectF(mask_box.left() + 6.0, cy_m + r_ic + 4.0, mask_box.width() - 12.0, 16.0),
                 Qt.AlignmentFlag.AlignCenter,
-                "Ring Hidden (원 가림)",
+                "Feedback Masked",
             )
             painter.setFont(ui_font(9))
             painter.setPen(QColor("#94A3B8"))
+            sub_y = cy_m + r_ic + 19.0
             painter.drawText(
-                QRectF(mask_box.left() + 6.0, cy_m + r_ic + 19.0, mask_box.width() - 12.0, 24.0),
+                QRectF(mask_box.left() + 6.0, sub_y, mask_box.width() - 12.0, max(24.0, mask_box.bottom() - sub_y - 2.0)),
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                "Monster still boosts on alpha!",
+                "Alpha boost remains active",
             )
             painter.restore()
             return
 
-        # WITH AID / FREE PLAY: 3-zone Concentric Circle (`동심원`) matching user diagram
+        # WITH AID / FREE PLAY: 3-zone fluorescent target bandpower ring
         top_y = ring_rect.top() + 23.0
         bot_y = ring_rect.bottom() - 22.0
         avail_w = max(32.0, ring_rect.width() - 16.0)
@@ -928,31 +1015,31 @@ class DoodleJumpCanvas(QWidget):
         in_sweet_spot = signal_ok and zone == "in_ring"
         if in_sweet_spot:
             glow = 0.5 + 0.5 * math.sin(self._anim_phase)
-            teal_ring = QColor(
-                int(16 + 12 * glow),
-                int(120 + 42 * glow),
-                int(146 + 34 * glow),
+            annulus_col = QColor(
+                int(round(0 + 57 * glow)),
+                int(round(230 + 25 * glow)),
+                int(round(118 - 98 * glow)),
             )
         else:
-            teal_ring = QColor("#155E75")  # Deep teal matching user reference diagram
+            annulus_col = QColor("#00D97E")
 
         outer_fill = QColor("#F8FAFC")
         inner_fill = QColor("#FFFFFF")
         outline_col = QColor("#0F172A")
 
-        # 1) Outer overshoot ring background (white/crisp matching reference diagram)
+        # 1) Outer above-target ring background
         painter.setPen(QPen(outline_col, 1.4))
         painter.setBrush(outer_fill)
         painter.drawEllipse(QPointF(cx, cy), max_r, max_r)
 
-        # 2) Middle deep-teal concentric target annulus [R_IN, R_OUT]
+        # 2) Middle fluorescent emerald/neon-green target annulus [R_IN, R_OUT]
         outer_ring_path = QPainterPath()
         outer_ring_path.addEllipse(QPointF(cx, cy), r_out_px, r_out_px)
         inner_hole_path = QPainterPath()
         inner_hole_path.addEllipse(QPointF(cx, cy), r_in_px, r_in_px)
         annulus_path = outer_ring_path.subtracted(inner_hole_path)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(teal_ring)
+        painter.setBrush(annulus_col)
         painter.drawPath(annulus_path)
 
         painter.setPen(QPen(outline_col, 1.3))
@@ -964,21 +1051,21 @@ class DoodleJumpCanvas(QWidget):
         # 3) Live modulated alpha circle r(t)
         live_r_px = max(5.0, radius_norm * max_r)
         if not signal_ok:
-            live_col = QColor("#DC2626")
-            foot_col = QColor("#FCA5A5")
+            live_col = QColor("#FF3B5C")
+            foot_col = QColor("#FF8FA3")
             zone_txt = "SIGNAL HOLD"
         elif zone == "in_ring":
-            live_col = QColor("#F59E0B") if boost_active else QColor("#0D9488")
-            foot_col = QColor("#5EEAD4")
-            zone_txt = "IN RING · BOOST!"
+            live_col = QColor("#D4FF00") if boost_active else QColor("#39FF14")
+            foot_col = QColor("#39FF14")
+            zone_txt = "IN TARGET · BOOST" if boost_active else "IN TARGET"
         elif zone == "overshoot":
-            live_col = QColor("#EA580C")
-            foot_col = QColor("#FDBA74")
-            zone_txt = "OVERSHOOT"
+            live_col = QColor("#FF9E00")
+            foot_col = QColor("#FFC44D")
+            zone_txt = "ABOVE TARGET"
         else:
-            live_col = QColor("#0284C7")
-            foot_col = QColor("#7DD3FC")
-            zone_txt = "UNDER RING"
+            live_col = QColor("#00FFA3")
+            foot_col = QColor("#6EFFC6")
+            zone_txt = "BELOW TARGET"
 
         grad = QRadialGradient(QPointF(cx, cy), max(live_r_px, 6.0))
         c0 = QColor(live_col)
@@ -993,7 +1080,7 @@ class DoodleJumpCanvas(QWidget):
         painter.drawEllipse(QPointF(cx, cy), live_r_px, live_r_px)
 
         # Center readout inside inner white circle (with crisp backing pill so small
-        # UNDER RING circle outlines never cut across the digits)
+        # below-target circle outlines never cut across the digits)
         val_font = mono_font(10, QFont.Weight.Bold)
         painter.setFont(val_font)
         val_txt = "—" if alpha_uv2 is None else f"{alpha_uv2:.1f}µV²"
@@ -1007,14 +1094,23 @@ class DoodleJumpCanvas(QWidget):
         painter.setPen(QColor("#0F172A"))
         painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, val_txt)
 
-        # Footer zone & target range readout
-        painter.setFont(mono_font(9, QFont.Weight.DemiBold))
-        painter.setPen(foot_col)
-        painter.drawText(
-            QRectF(ring_rect.left() + 6.0, ring_rect.bottom() - 19.0, ring_rect.width() - 12.0, 15.0),
-            Qt.AlignmentFlag.AlignCenter,
-            f"{zone_txt} [{ring_in_uv2:.1f}–{ring_out_uv2:.1f}]",
+        # Footer zone & target range readout (compact font + ElideRight fallback if needed)
+        foot_font = (
+            mono_font(8, QFont.Weight.DemiBold)
+            if ring_rect.width() < req_w
+            else mono_font(9, QFont.Weight.DemiBold)
         )
+        painter.setFont(foot_font)
+        painter.setPen(foot_col)
+        foot_rect = QRectF(ring_rect.left() + 6.0, ring_rect.bottom() - 19.0, max(12.0, ring_rect.width() - 12.0), 15.0)
+        foot_txt = f"{zone_txt} [{ring_in_uv2:.1f}–{ring_out_uv2:.1f}]"
+        fm_foot = QFontMetrics(foot_font)
+        foot_draw = (
+            fm_foot.elidedText(foot_txt, Qt.TextElideMode.ElideRight, max(8, int(math.floor(foot_rect.width()))))
+            if fm_foot.horizontalAdvance(foot_txt) > foot_rect.width()
+            else foot_txt
+        )
+        painter.drawText(foot_rect, Qt.AlignmentFlag.AlignCenter, foot_draw)
         painter.restore()
 
 

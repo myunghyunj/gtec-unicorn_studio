@@ -772,6 +772,22 @@ class MacComboBox(QComboBox):
             return True
         return super().event(event)
 
+    def mousePressEvent(self, event) -> None:
+        if (
+            self.isEditable()
+            and self.isEnabled()
+            and event.button() == Qt.MouseButton.LeftButton
+            and event.position().x() >= self.width() - 22
+        ):
+            view = self.view()
+            if view is not None and view.isVisible():
+                self.hidePopup()
+            else:
+                self.showPopup()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         tokens = material_tokens(resolved_widget_light(self, self._light))
@@ -926,6 +942,13 @@ QComboBox, QAbstractSpinBox {{
 }}
 MacComboBox {{
     padding: 3px 24px 3px 8px;
+}}
+MacComboBox QLineEdit {{
+    background: transparent;
+    border: none;
+    color: {tokens['label']};
+    padding: 0px;
+    margin-right: 18px;
 }}
 MacDoubleSpinBox, MacSpinBox {{
     padding: 2px 22px 2px 8px;

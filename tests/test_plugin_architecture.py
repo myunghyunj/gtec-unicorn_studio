@@ -5,7 +5,7 @@
   - eeg_plugin_host.py (zero-import catalog discovery & deduplication, --plugin-dir & UNICORN_PLUGIN_DIRS,
                         reload_catalog, load_plugin_file / load_plugin_folder, dynamic plugin submenus,
                         Unload Active Plugin + clean re-open without restart, multi-plugin coexistence)
-  - plugins/doodle_jump/ & slim nf_doodle_plugin.py facade (sole built-in game plugin in v1.2.1+)
+  - plugins/doodle_jump/ & slim nf_doodle_plugin.py facade (sole built-in game plugin in v1.3.0+)
   - view_eeg.py CLI flags (--plugin, --open-plugin, --plugin-dir, simulation restart preservation)
 
 All tests run strictly offline/simulated under QT_QPA_PLATFORM=offscreen with zero Bluetooth access.
@@ -137,7 +137,7 @@ PLUGIN_MANIFEST = {{
     "name": "External Snapshot Probe",
     "segment_label": "ExtProbe",
     "order": {int(order)},
-    "version": "1.2.1",
+    "version": "1.3.0",
 }}
 
 def _apply_snapshot_to_gteg(saved_path: Path, snap: dict) -> Path:
@@ -216,7 +216,7 @@ PLUGIN_MANIFEST = {{
     "name": {name!r},
     "segment_label": {seg!r},
     "order": {int(order)},
-    "version": "1.2.1",
+    "version": "1.3.0",
 }}
 
 class TempSingleFilePlugin(BaseViewerPlugin):
@@ -349,7 +349,7 @@ by_id = {m.id: m for m in catalog}
 assert by_id["doodle_jump"].shortcut == "Ctrl+3"
 assert by_id["doodle_jump"].segment_label == "Doodle"
 assert by_id["doodle_jump"].source_path.name == "doodle_jump"
-assert by_id["doodle_jump"].version == "1.2.1"
+assert by_id["doodle_jump"].version == "1.3.0"
 print("ZERO_IMPORT_DISCOVERY_OK")
 """
         env = dict(os.environ)

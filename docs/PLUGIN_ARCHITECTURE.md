@@ -175,13 +175,13 @@ Search roots are deduplicated in order: `1) <workspace>/plugins/`, `2) --plugin-
 
 | Plugin ID | Source Location | Shortcut | Description |
 | :--- | :--- | :--- | :--- |
-| `doodle_jump` | `plugins/doodle_jump/` (`plugin.json`, `__init__.py`, `protocol.py`, `spectrogram_buffer.py`, `engine.py`, `session_tape.py`, `hud_widgets.py`, `canvas.py`, `archive_timeline.py`, `workspace.py`, `plugin.py`) + slim facades `src/nf_doodle_engine.py` & `src/nf_doodle_plugin.py` | `Ctrl+3` | 60 fps posterior 8–12 Hz alpha Doodle Jump game with right-bottom concentric target ring (`[R_IN=0.42, R_OUT=0.78]` annulus + overshoot decay), unlimited chronological `Without Aid` (ring masked) & `With Aid` (ring visible) run recording + CSV/JSON export, docked `2–25 Hz` STFT `8–12 Hz` pulse-train spectrogram, click-to-fold side columns, dry-cap AC guard, 20 s dual-bucket calibration, pop-out window, `● Record` / `Replay .gteg` / `Video` (`.mp4`) controls, synchronized `.gteg` `alpha_10hz` + `game_state` + `manifest["game"]["protocol_runs"]` enrichment, and offscreen Qt MP4 replay (`src/nf_doodle_replay.py`). |
+| `doodle_jump` | `plugins/doodle_jump/` (`plugin.json`, `__init__.py`, `protocol.py`, `spectrogram_buffer.py`, `engine.py`, `session_tape.py`, `hud_widgets.py`, `canvas.py`, `archive_timeline.py`, `workspace.py`, `plugin.py`) + slim facades `src/nf_doodle_engine.py` & `src/nf_doodle_plugin.py` | `Ctrl+3` | 60 fps posterior 8–12 Hz alpha Doodle Jump game with flush bottom-right fluorescent Target Alpha Bandpower ring (`[R_IN=0.42, R_OUT=0.78]` green/mint annulus + overshoot decay, `BELOW TARGET` / `IN TARGET` / `ABOVE TARGET` / `SIGNAL HOLD` / `Feedback Masked`), macOS-native inspector sidebar (`_DockedGlassSurface` + hairline dividers + `CapsuleSwitch` + `MacComboBox` + `MacPushButton`), unlimited chronological `Without Aid` & `With Aid` run recording + CSV/JSON export, docked `2–25 Hz` STFT `8–12 Hz` pulse-train spectrogram, click-to-fold side columns, dry-cap AC guard, 20 s dual-bucket calibration, pop-out window, unified top-bar recording + synced `nfRecStatusPill` readout, `Replay .gteg` / `Video` (`.mp4`) controls, synchronized `.gteg` `alpha_10hz` + `game_state` + `manifest["game"]["protocol_runs"]` enrichment, and offscreen Qt MP4 replay (`src/nf_doodle_replay.py`). |
 
 ### Built-In & Custom SDK Workspace Previews
 
 | Doodle Jump Neurofeedback (`⌘3` / `Ctrl+3`) | Custom 8-Node Calibrator & Motor Sensor (`eeg_plugin_sdk`) |
 | --- | --- |
-| ![Doodle Jump Neurofeedback with right-bottom concentric ring and 8-12 Hz spectrogram](previews/plugin-doodle-jump-dark.png) | ![Custom 8-node calibrator and motor cortex sensor plugin](previews/plugin-motor-node-calibrator-dark.png) |
+| ![Doodle Jump Neurofeedback with flush bottom-right Target Alpha Bandpower ring and 8-12 Hz spectrogram](previews/plugin-doodle-jump-dark.png) | ![Custom 8-node calibrator and motor cortex sensor plugin](previews/plugin-motor-node-calibrator-dark.png) |
 
 ### Offline Test Suite (Zero Bluetooth Required)
 ```sh

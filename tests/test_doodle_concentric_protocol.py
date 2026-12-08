@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Offline unit & Qt integration tests for Doodle Jump v1.2.1 Concentric Protocol:
+"""Offline unit & Qt integration tests for Doodle Jump v1.3.0 Concentric Protocol:
   1. Concentric target ring math (`[R_in=0.42, R_out=0.78]` anchors, under/in-ring/overshoot zones & decay)
   2. Unlimited chronological `Without Aid` & `With Aid` run recording (`ChronologicalRunStore`,
      multi-attempt arbitrary ordering, aborted press tracking, CSV formula-injection escaping, JSON & manifest round-trip)
   3. `8–12 Hz` Pulse-Train Spectrogram (`PulseSpectrogramBuffer` & `ArchiveStftCache`, dropout `NaN` seams, trial freeze)
-  4. Right-bottom Concentric Ring rendering & pixel masking (`With Aid` deep-teal annulus vs `Without Aid` masked cover)
+  4. Flush bottom-right Target Alpha Bandpower ring rendering & pixel masking (`With Aid` fluorescent green/mint annulus vs `Without Aid` masked cover)
      + Click-to-fold game columns & host inspector fold-lease reconciliation across tab switches, pop-out, and `Ctrl+I`
-  5. Record button -> synchronized `.gteg` EEG + `8–12 Hz` spectrogram + concentric-ring gameplay interactive replay,
+  5. Unified top-bar Record button -> synchronized `.gteg` EEG + `8–12 Hz` spectrogram + gameplay interactive replay,
      bidirectional slider scrubbing, and synchronous + background `.mp4` gameplay video export.
 """
 
@@ -89,7 +89,7 @@ def _make_clean_alpha_frame(
 
 
 class TestDoodleConcentricProtocol(unittest.TestCase):
-    """Comprehensive unit & Qt integration tests for Doodle Jump v1.2.1 features."""
+    """Comprehensive unit & Qt integration tests for Doodle Jump v1.3.0 features."""
 
     def setUp(self) -> None:
         self.app = _ensure_qapp()
@@ -385,20 +385,20 @@ class TestDoodleConcentricProtocol(unittest.TestCase):
         # Sample inside the [R_IN=0.42, R_OUT=0.78] annulus outside the 0.60 live circle outline
         sample_r = int(round(max_r_logical * 0.71 * dpr))
 
-        teal_hits_with = 0
-        teal_hits_without = 0
+        green_hits_with = 0
+        green_hits_without = 0
         diff_sum = 0
         for dx, dy in ((sample_r, 0), (-sample_r, 0), (0, sample_r), (0, -sample_r)):
             c_w = img_with.pixelColor(cx + dx, cy + dy)
             c_wo = img_without.pixelColor(cx + dx, cy + dy)
             diff_sum += abs(c_w.red() - c_wo.red()) + abs(c_w.green() - c_wo.green()) + abs(c_w.blue() - c_wo.blue())
-            if c_w.green() > c_w.red() + 40 and c_w.blue() > c_w.red() + 40:
-                teal_hits_with += 1
-            if c_wo.green() > c_wo.red() + 40 and c_wo.blue() > c_wo.red() + 40:
-                teal_hits_without += 1
+            if c_w.green() > c_w.red() + 100 and c_w.green() > c_w.blue() + 60:
+                green_hits_with += 1
+            if c_wo.green() > c_wo.red() + 100 and c_wo.green() > c_wo.blue() + 60:
+                green_hits_without += 1
 
-        self.assertEqual(teal_hits_with, 4, "With Aid must render the deep-teal concentric target ring in right-bottom")
-        self.assertEqual(teal_hits_without, 0, "Without Aid must mask the concentric target ring in right-bottom")
+        self.assertEqual(green_hits_with, 4, "With Aid must render the fluorescent green Target Alpha Bandpower ring in bottom-right")
+        self.assertEqual(green_hits_without, 0, "Without Aid must mask the Target Alpha Bandpower ring in bottom-right")
         self.assertGreater(diff_sum, 400)
         canvas.close()
         canvas.deleteLater()
@@ -517,15 +517,19 @@ class TestDoodleConcentricProtocol(unittest.TestCase):
                     ws.engine.set_baseline(18.0, 22.5)
                     in_ring_amp_uv = float(np.sqrt(2.0 * 0.5 * (ws.engine.ring_in_uv2 + ws.engine.ring_out_uv2)))
 
-                    self.assertIn("Record", ws.record_toggle_button.text())
+                    self.assertFalse(hasattr(ws, "start_record_button"))
+                    self.assertFalse(hasattr(ws, "record_toggle_button"))
+                    self.assertEqual(ws.recording_state, "idle")
+                    self.assertEqual(ws.recording_status_label.text(), "Record via top bar ●")
                     viewer.recording.set_input_available(True)
 
-                    # 1. Click Record button (`ws.record_toggle_button.click()`) -> starts host .gteg recording!
+                    # 1. Click unified top-bar Record button (`viewer.record_button.click()`) -> starts host .gteg recording!
                     with patch.object(viewer.recording, "choose_file", return_value=gteg_out):
-                        ws.record_toggle_button.click()
+                        viewer.record_button.click()
                     self.assertTrue(buf.recorder.recording)
                     self.assertTrue(ws.tape.recording)
-                    self.assertIn("Stop Rec", ws.record_toggle_button.text())
+                    self.assertEqual(ws.recording_state, "recording")
+                    self.assertEqual(ws.recording_status_label.text(), "● Recording .gteg")
 
                     # Helper to stream 250 Hz frames through host recorder + plugin simulation clock
                     cnt = 1
@@ -578,17 +582,18 @@ class TestDoodleConcentricProtocol(unittest.TestCase):
                     self.assertEqual(len(ws.run_store.runs), 3)
                     self.assertEqual(ws.runs_list_widget.count(), 3)
 
-                    # 2. Click Record button again (`ws.record_toggle_button.click()`) -> stops & enriches .gteg!
+                    # 2. Click unified top-bar Record button again (`viewer.record_button.click()`) -> stops & enriches .gteg!
                     settled_ok: list[bool] = []
                     loop = QEventLoop()
                     viewer.recording.settled.connect(lambda ok: (settled_ok.append(bool(ok)), loop.quit()))
-                    ws.record_toggle_button.click()
+                    viewer.record_button.click()
                     QTimer.singleShot(10000, loop.quit)
                     loop.exec()
 
                     self.assertEqual(settled_ok, [True])
                     self.assertTrue(gteg_out.is_file())
-                    self.assertIn("Record", ws.record_toggle_button.text())
+                    self.assertEqual(ws.recording_state, "idle")
+                    self.assertEqual(ws.recording_status_label.text(), "Record via top bar ●")
                     self.assertIsNotNone(doodle.last_enriched_gteg)
                     assert doodle.last_enriched_gteg is not None
                     self.assertEqual(doodle.last_enriched_gteg.resolve(), gteg_out.resolve())
@@ -801,7 +806,7 @@ class TestDoodleConcentricProtocol(unittest.TestCase):
                     in_ring_amp = float(np.sqrt(2.0 * 0.5 * (ws.engine.ring_in_uv2 + ws.engine.ring_out_uv2)))
                     viewer.recording.set_input_available(True)
                     with patch.object(viewer.recording, "choose_file", return_value=gteg_out):
-                        ws.record_toggle_button.click()
+                        viewer.record_button.click()
 
                     cnt = 1
                     sim_mono = time.monotonic()
@@ -824,7 +829,7 @@ class TestDoodleConcentricProtocol(unittest.TestCase):
 
                     loop = QEventLoop()
                     viewer.recording.settled.connect(lambda _ok: loop.quit())
-                    ws.record_toggle_button.click()
+                    viewer.record_button.click()
                     QTimer.singleShot(10000, loop.quit)
                     loop.exec()
                     self.assertTrue(gteg_out.is_file())
@@ -891,16 +896,20 @@ class TestDoodleConcentricProtocol(unittest.TestCase):
                     self.assertEqual(ws.participant_combo.currentText(), "P2")
                     self.assertEqual(ws.runs_list_widget.count(), 0)
 
-                    # D. Failed save state shows "Retry Save…" and routes record_toggle_button through activate()
+                    # D. Failed save state shows "Save failed · Retry in top bar" and routes top-bar record_button through activate() -> choose_file()
                     viewer.recording.save_failed = True
                     with patch.object(type(buf.recorder), "pending", new_callable=lambda: property(lambda _s: True)):
-                        ws._sync_record_button_ui()
-                        self.assertEqual(ws.record_toggle_button.text(), "Retry Save…")
-                        with patch.object(viewer.recording, "activate") as mock_act:
-                            ws.record_toggle_button.click()
-                            mock_act.assert_called_once()
+                        viewer.recording.set_input_available(viewer.recording.has_input)
+                        ws._sync_record_state_ui()
+                        self.assertTrue(viewer.record_button.isEnabled())
+                        self.assertEqual(ws.recording_state, "save_failed")
+                        self.assertEqual(ws.recording_status_label.text(), "Save failed · Retry in top bar")
+                        with patch.object(viewer.recording, "choose_file", return_value=None) as mock_choose:
+                            viewer.record_button.click()
+                            mock_choose.assert_called_once()
                     viewer.recording.save_failed = False
-                    ws._sync_record_button_ui()
+                    viewer.recording.set_input_available(True)
+                    ws._sync_record_state_ui()
 
                     # E. MP4 rendering completes with ZERO RuntimeWarnings under -W error::RuntimeWarning
                     with warnings.catch_warnings():
