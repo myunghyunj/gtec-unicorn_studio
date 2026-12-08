@@ -58,6 +58,7 @@ ALLOWLISTED_SRC_MODULES = (
     "src/eeg_updates.py",
     "src/eeg_window.py",
     "src/eeg_workspace_widgets.py",
+    "src/gteg_export.py",
     "src/gteg_format.py",
     "src/nf_doodle_engine.py",
     "src/nf_doodle_plugin.py",

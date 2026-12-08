@@ -15,8 +15,9 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 
 | Control | Action |
 | --- | --- |
-| Record / stop | **Record EEG** saves unfiltered 17-channel EEG + telemetry to lossless `.gteg`. Quit waits for saves to finish. |
-| Down arrow (`↓`) | **Import .gteg recording** (`⌘O`) verifies SHA-256 digests and replays a `.gteg` file at 250 Hz across all views and plugins. |
+| Record / stop | **Record EEG** defaults to 24-bit **BDF+ (`.bdf` + `.export.json`)** on standard EEG views (`Map`, `Traces`, `Posterior`) and lossless **`.gteg`** when a plugin workspace is active (`.bdf`, `.edf`, and `.gteg` are all selectable in the Save dialog). Quit waits for saves to finish. |
+| Down arrow (`↓`) | **Import recording** (`⌘O` / **File → Import Recording…**) replays `.gteg`, `.bdf` (BDF/BDF+), `.edf` (EDF/EDF+), `.csv`, or custom-extension EEG recordings at 250 Hz across views. |
+| File → Export… | **Export…** (`⌘⇧E`) converts any `.gteg` archive one-way to 24-bit **BDF+** or 16-bit **EDF+** (`all` channels or `eeg`-only) plus a `<stem>.export.json` sidecar without modifying the `.gteg` archive. |
 | Pause / play | **Pause / Resume display** (`Space`) freezes the current snapshot across views and electrode windows while acquisition continues. |
 | Gear | **Viewer settings** (`⌘,`) configures trace span, FFT epoch, appearance, and 50/60 Hz analysis notch (raw traces remain unfiltered). |
 | Split circle / sun / moon | **Appearance** cycles System, Light, and Dark (saved automatically). |
@@ -40,9 +41,27 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 
 ---
 
-## 3. Recording Formats (`.gteg` v1.0 & CSV)
+## 3. Recording Formats, BDF+/EDF+ Export & Trade-Offs
 
-- **Lossless `.gteg` v1.0 (`src/gteg_format.py`):** Preserves the Hybrid Black’s DC-coupled 24-bit raw EEG **without compression loss or 16-bit EDF quantization**, storing unfiltered 17-channel `float32` scans, telemetry, `float64` arrival timestamps, exact `uint32` hardware counters, events, optional 10 Hz alpha rows, and SHA-256 digests in a lossless ZIP container. *(24-bit BDF+ export is planned for clinical/research interoperability.)*
+- **Context-aware default recording:**
+  - **Standard EEG views (`Map`, `Traces`, `Posterior`):** **Record EEG** defaults to standard 24-bit **BDF+ (`.bdf`)** accompanied by `<stem>.export.json`, ready to open directly in MNE-Python, EEGLAB, and EDFbrowser.
+  - **Active plugin workspaces (e.g. Doodle Jump or custom SDK plugins):** **Record EEG** defaults to lossless **`.gteg` v1.0** so plugin state (`game_state.jsonl`, `alpha_10hz.npy`, `manifest["game"]`) is preserved verbatim.
+  - You can override the format (`.bdf`, `.edf`, or `.gteg`) in the Save dialog at any time, and **Import recording** (`⌘O`) replays `.gteg`, `.bdf`, `.edf`, `.csv`, or renamed-extension files at 250 Hz.
+- **Lossless `.gteg` v1.0 (`src/gteg_format.py`):** Source-of-truth ZIP archive storing unfiltered 17-channel `float32` EEG + telemetry, `float64` monotonic arrival timestamps, exact `uint32` hardware counters, structured events, optional 10 Hz alpha estimates, ~20 Hz plugin state snapshots, and per-member SHA-256 digests.
+- **BDF+ vs. EDF+ trade-off (`src/gteg_export.py`, `gteg-export`, and `File → Export…`):**
+
+  | Property | BDF+ (`.bdf`, primary) | EDF+ (`.edf`, compatibility) |
+  | --- | --- | --- |
+  | Integer width | 24-bit signed (`[-8388607, 8388607]`) | 16-bit signed (`[-32768, 32767]`) |
+  | EEG physical range | Full ADS1299 DC input (`±750,000 uV`, `~0.0894 uV/step`) | Per-channel mean DC offset removed, `[-3276.8, 3276.7] uV` (`0.1 uV/step`) |
+  | Fidelity | Matches native 24-bit Unicorn ADC within `±0.5` LSB; zero clipping | Explicitly lossy; large electrode drift/artifacts beyond `±3276.8 uV` clip and are counted & reported |
+  | Reader support | MNE-Python, EEGLAB, EDFbrowser | Near-universal |
+
+- **Timing, gaps, and partial records:** Export writes continuous 1-second (250-sample) `BDF+C` / `EDF+C` records with anonymous `X X X X` patient headers by default, sub-second start offsets in the first timekeeping TAL, round-to-nearest integer quantization, filled slots + `gap` TAL annotations where hardware counters jump, `dropout` TAL annotations where `validation != 1`, mapped plugin/protocol event TALs (`Without Aid`, `With Aid`, EO/EC cues), and padded final records marked with an `end_of_data` TAL annotation so no samples are lost.
+- **What is not preserved in `.bdf` / `.edf` (and stored in `<stem>.export.json` instead):**
+  - Raw `uint32` hardware sample counters (exceed 16/24-bit integer width; first/last counter, min/max, and every counter gap are recorded in `<stem>.export.json`).
+  - Per-frame host `float64` monotonic arrival timestamps (`timestamps.npy`), plugin `game_state.jsonl` frames, and `alpha_10hz.npy` feature tables (remain in `.gteg`).
+  - Source `.gteg` SHA-256 digest, exporter version, per-channel physical/digital scaling, removed DC offsets (EDF+), and exact clipped-sample counts (recorded in `<stem>.export.json`).
 - **CSV logging:** Pass `--record session.csv` (`--raw` for unfiltered output, `--notch 50|60|off`) to stream to a unique non-clobbering CSV file alongside live display.
 
 ---
@@ -74,6 +93,11 @@ Detailed controls, screenshots, recording format specifications, plugin starter 
 
 # Inspect, export, or import .gteg archives
 .venv/bin/python src/gteg_format.py inspect fixtures/sample_replay_check.gteg
+
+# Export .gteg recordings one-way to 24-bit BDF+ (default) or 16-bit EDF+ (+ .export.json sidecar)
+gteg-export recording.gteg --format bdf
+gteg-export recording.gteg --format edf
+gteg-export recording.gteg --format bdf --channels eeg
 
 # Render an offscreen 1280x720 H.264 Doodle Jump replay MP4 & summary JSON (requires ffmpeg/ffprobe)
 .venv/bin/python src/nf_doodle_replay.py --gteg session.gteg --out-mp4 replay.mp4 --summary-json summary.json

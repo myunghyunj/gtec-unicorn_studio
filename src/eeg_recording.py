@@ -1,7 +1,8 @@
-"""Unfiltered Unicorn recording to a portable .gteg archive."""
+"""Unfiltered Unicorn recording to .bdf (BDF+), .edf (EDF+), or .gteg archives."""
 
 import errno
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -15,6 +16,13 @@ from time import monotonic
 import numpy as np
 
 from gteg_format import write_gteg
+
+_logger = logging.getLogger(__name__)
+SUPPORTED_RECORD_EXTENSIONS = (".bdf", ".edf", ".gteg")
+
+
+def _sidecar_path_for(path: Path) -> Path:
+    return path.with_name(f"{path.stem}.export.json")
 
 
 def _close_memmap(mapping):
@@ -68,13 +76,30 @@ def _unpack_spool_block(block):
 
 def _destination(path):
     path = Path(path).expanduser().absolute()
-    if path.suffix.lower() != ".gteg":
-        raise ValueError("Choose a filename ending in .gteg.")
+    if path.suffix.lower() not in SUPPORTED_RECORD_EXTENSIONS:
+        raise ValueError("Choose a filename ending in .bdf, .edf, or .gteg.")
     if path.is_dir():
         raise IsADirectoryError(f"Recording path is a directory: {path}")
     if not path.parent.is_dir():
         raise FileNotFoundError(f"Recording directory does not exist: {path.parent}")
     return path
+
+
+def _publish_staged_file(staged_file: Path, destination: Path, *, allow_overwrite: bool) -> None:
+    if allow_overwrite:
+        staged_file.replace(destination)
+        return
+    try:
+        os.link(staged_file, destination)
+    except OSError as exc:
+        if exc.errno not in (
+            errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM,
+        ):
+            raise
+        raise OSError(
+            "This volume does not support publishing a new archive "
+            "without replacing another file. Choose another volume."
+        ) from exc
 
 
 class _Session:
@@ -264,6 +289,7 @@ class RawRecorder:
         self._session = None
         self.last_end_reason = ""
         self.last_stop_reason = ""
+        self.last_export_result = None
 
     @property
     def pending(self):
@@ -304,6 +330,8 @@ class RawRecorder:
                 raise RuntimeError("Finish saving the current recording before starting another.")
             if os.path.lexists(path) and not overwrite:
                 raise FileExistsError(f"Recording already exists: {path}")
+            if path.suffix.lower() in (".bdf", ".edf") and os.path.lexists(_sidecar_path_for(path)) and not overwrite:
+                raise FileExistsError(f"Export sidecar already exists: {_sidecar_path_for(path)}")
             session = _Session(path, self.sample_rate, simulated, test_signal, serial, overwrite)
             session.writer = Thread(target=session.spool_frames, args=(self._gate,),
                                     name="Unicorn recording spool", daemon=True)
@@ -315,6 +343,7 @@ class RawRecorder:
             with self._gate:
                 self.last_end_reason = ""
                 self.last_stop_reason = ""
+                self.last_export_result = None
                 self._session = session
 
     def capture(self, eeg, telemetry, arrival):
@@ -357,7 +386,15 @@ class RawRecorder:
                     if cleaned and (not session.end_reason or session.end_reason == "user_stop"):
                         session.end_reason = cleaned
 
-    def stop(self, path=None, *, overwrite=False, end_reason="user_stop"):
+    def stop(
+        self,
+        path=None,
+        *,
+        overwrite=False,
+        end_reason="user_stop",
+        pre_export_enrichers=(),
+        enricher_errors_out=None,
+    ):
         """Finalize all accepted frames, or retain the spool for a retry on failure."""
         with self._control:
             reason_clean = str(end_reason).strip() if end_reason is not None else ""
@@ -367,14 +404,19 @@ class RawRecorder:
                 return None
             session.writer.join()
             result = None
+            export_res = None
             effective_end_reason = session.error or session.end_reason or reason_clean or "user_stop"
             try:
                 target = session.path if path is None else _destination(path)
                 allow_overwrite = session.overwrite if path is None else overwrite
+                is_standard_export = target.suffix.lower() in (".bdf", ".edf")
+                sidecar_target = _sidecar_path_for(target) if is_standard_export else None
                 session.preserve_tail(target.parent)
                 if session.samples:
                     if os.path.lexists(target) and not allow_overwrite:
                         raise FileExistsError(f"Recording already exists: {target}")
+                    if sidecar_target is not None and os.path.lexists(sidecar_target) and not allow_overwrite:
+                        raise FileExistsError(f"Export sidecar already exists: {sidecar_target}")
                     metadata = dict(session.metadata)
                     metadata["recording_end_reason"] = effective_end_reason
                     # The archive writer replaces its target. Stage first, then claim a
@@ -384,36 +426,98 @@ class RawRecorder:
                         dir=target.parent,
                         ignore_cleanup_errors=True,
                     ) as stage:
-                        with session.open_arrays() as (raw, stamps, counters):
-                            archive = write_gteg(
-                                Path(stage) / "session.gteg",
-                                raw,
-                                stamps,
-                                [],
-                                manifest_extra=metadata,
-                                counters_u32=(counters if session.all_counters_valid else None),
+                        if is_standard_export and not pre_export_enrichers:
+                            from gteg_export import export_session
+                            from gteg_format import CHANNEL_NAMES, MONTAGE_EEG, GtegSession
+
+                            with session.open_arrays() as (raw, stamps, counters):
+                                manifest_mem = {
+                                    "format": "gteg",
+                                    "version": "1.0",
+                                    "sample_rate_hz": self.sample_rate,
+                                    "channel_names": list(CHANNEL_NAMES),
+                                    "montage_eeg": list(MONTAGE_EEG),
+                                    "sample_count": int(len(raw)),
+                                    **metadata,
+                                }
+                                mem_session = GtegSession(
+                                    manifest=manifest_mem,
+                                    raw_eeg=np.array(raw, dtype=np.float32, copy=True),
+                                    timestamps=np.array(stamps, dtype=np.float64, copy=True),
+                                    events=[],
+                                    counters_u32=(
+                                        np.array(counters, dtype=np.uint32, copy=True)
+                                        if session.all_counters_valid
+                                        else None
+                                    ),
+                                )
+                            staged_out = Path(stage) / target.name
+                            export_res = export_session(
+                                mem_session,
+                                staged_out,
+                                fmt=target.suffix.lower().lstrip("."),
+                                channels="all",
+                                overwrite=True,
                             )
-                        if allow_overwrite:
-                            archive.replace(target)
                         else:
-                            # Both paths share the destination filesystem. A competing
-                            # file and an unsupported hard link both fail without mutation.
+                            with session.open_arrays() as (raw, stamps, counters):
+                                archive = write_gteg(
+                                    Path(stage) / "session.gteg",
+                                    raw,
+                                    stamps,
+                                    [],
+                                    manifest_extra=metadata,
+                                    counters_u32=(counters if session.all_counters_valid else None),
+                                )
+                            if is_standard_export:
+                                from gteg_export import export_gteg
+
+                                for enricher in tuple(pre_export_enrichers or ()):
+                                    try:
+                                        enriched = enricher(archive)
+                                        if isinstance(enriched, (str, os.PathLike)) and str(enriched):
+                                            cand = Path(enriched)
+                                            if cand.is_file():
+                                                archive = cand
+                                    except Exception as enrich_exc:  # noqa: BLE001
+                                        _logger.exception("Pre-export enricher %r failed", enricher)
+                                        if isinstance(enricher_errors_out, list):
+                                            enricher_errors_out.append(
+                                                str(enrich_exc) or type(enrich_exc).__name__
+                                            )
+                                staged_out = Path(stage) / target.name
+                                export_res = export_gteg(
+                                    archive,
+                                    staged_out,
+                                    fmt=target.suffix.lower().lstrip("."),
+                                    channels="all",
+                                    overwrite=True,
+                                )
+                        if is_standard_export:
+                            assert export_res is not None
+                            _publish_staged_file(export_res.output_path, target, allow_overwrite=allow_overwrite)
                             try:
-                                os.link(archive, target)
-                            except OSError as exc:
-                                if exc.errno not in (
-                                    errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM,
-                                ):
-                                    raise
-                                raise OSError(
-                                    "This volume does not support publishing a new archive "
-                                    "without replacing another file. Choose another volume."
-                                ) from exc
+                                assert sidecar_target is not None
+                                _publish_staged_file(
+                                    export_res.sidecar_path,
+                                    sidecar_target,
+                                    allow_overwrite=allow_overwrite,
+                                )
+                            except BaseException:
+                                if not allow_overwrite and os.path.lexists(target):
+                                    try:
+                                        target.unlink()
+                                    except OSError:
+                                        pass
+                                raise
+                        else:
+                            _publish_staged_file(archive, target, allow_overwrite=allow_overwrite)
                     result = target
             except Exception as exc:
                 session.save_error = f"{exc}. {session.retention_status()}"
                 raise OSError(session.save_error) from exc
             with self._gate:
+                self.last_export_result = export_res
                 self.last_stop_reason = effective_end_reason
                 self.last_end_reason = session.error or (
                     "" if effective_end_reason in ("user_stop", "window_close") else effective_end_reason

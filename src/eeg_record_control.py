@@ -10,8 +10,18 @@ from PySide6.QtCore import QObject, QStandardPaths, QThread, Signal
 from PySide6.QtWidgets import QFileDialog, QLabel, QMessageBox
 
 from eeg_toolbar import ToolbarButton
+from gteg_export import SUPPORTED_RECORD_EXTENSIONS, sidecar_path_for
 
 _logger = logging.getLogger(__name__)
+
+RECORD_FILTER_BDF = "BDF+ 24-bit EEG (*.bdf)"
+RECORD_FILTER_EDF = "EDF+ 16-bit EEG (*.edf)"
+RECORD_FILTER_GTEG = "EEG session (*.gteg)"
+_FILTER_TO_EXT = {
+    RECORD_FILTER_BDF: ".bdf",
+    RECORD_FILTER_EDF: ".edf",
+    RECORD_FILTER_GTEG: ".gteg",
+}
 
 
 class _SaveRecording(QThread):
@@ -24,6 +34,7 @@ class _SaveRecording(QThread):
         self.end_reason = end_reason
         self.buffer = buffer
         self.saved = None
+        self.export_result = None
         self.error = ""
         self.enricher_errors = []
 
@@ -48,45 +59,73 @@ class _SaveRecording(QThread):
             self.enricher_errors.append(
                 "Plugin stream listeners did not finish draining before save timeout; plugin telemetry may be incomplete."
             )
+        eff_target = self.path if self.path is not None else getattr(self.recorder, "path", None)
+        is_standard_export = (
+            eff_target is not None
+            and Path(eff_target).suffix.lower() in (".bdf", ".edf")
+        )
         try:
-            try:
-                saved = self.recorder.stop(
-                    path=self.path,
-                    overwrite=self.overwrite,
-                    end_reason=self.end_reason,
-                )
-            except TypeError as exc:
-                if "end_reason" not in str(exc):
-                    raise
-                saved = self.recorder.stop(path=self.path, overwrite=self.overwrite)
+            if is_standard_export:
+                try:
+                    saved = self.recorder.stop(
+                        path=self.path,
+                        overwrite=self.overwrite,
+                        end_reason=self.end_reason,
+                        pre_export_enrichers=self.enrichers,
+                        enricher_errors_out=self.enricher_errors,
+                    )
+                except TypeError as exc:
+                    if "pre_export_enrichers" in str(exc) or "enricher_errors_out" in str(exc):
+                        saved = self.recorder.stop(
+                            path=self.path,
+                            overwrite=self.overwrite,
+                            end_reason=self.end_reason,
+                        )
+                    elif "end_reason" in str(exc):
+                        saved = self.recorder.stop(path=self.path, overwrite=self.overwrite)
+                    else:
+                        raise
+            else:
+                try:
+                    saved = self.recorder.stop(
+                        path=self.path,
+                        overwrite=self.overwrite,
+                        end_reason=self.end_reason,
+                    )
+                except TypeError as exc:
+                    if "end_reason" not in str(exc):
+                        raise
+                    saved = self.recorder.stop(path=self.path, overwrite=self.overwrite)
         except Exception as error:
             self.error = str(error) or type(error).__name__
             return
-        for enricher in self.enrichers:
-            try:
-                enriched = enricher(saved)
-                if (
-                    saved is not None
-                    and isinstance(enriched, (str, os.PathLike))
-                    and str(enriched)
-                ):
-                    candidate = Path(enriched)
-                    if candidate.is_file():
-                        saved = candidate
-                    else:
+        self.export_result = getattr(self.recorder, "last_export_result", None) if is_standard_export else None
+        if not is_standard_export:
+            for enricher in self.enrichers:
+                try:
+                    enriched = enricher(saved)
+                    if (
+                        saved is not None
+                        and isinstance(enriched, (str, os.PathLike))
+                        and str(enriched)
+                    ):
+                        candidate = Path(enriched)
+                        if candidate.is_file():
+                            saved = candidate
+                        else:
+                            _logger.warning(
+                                "Post-save enricher %r returned non-file path %r; keeping %s",
+                                enricher, enriched, saved,
+                            )
+                    elif saved is not None and enriched is not None:
                         _logger.warning(
-                            "Post-save enricher %r returned non-file path %r; keeping %s",
+                            "Post-save enricher %r returned invalid path %r; keeping %s",
                             enricher, enriched, saved,
                         )
-                elif saved is not None and enriched is not None:
-                    _logger.warning(
-                        "Post-save enricher %r returned invalid path %r; keeping %s",
-                        enricher, enriched, saved,
-                    )
-            except Exception as error:
-                # Never mark a completed base .gteg archive as failed after spool cleanup.
-                _logger.exception("Post-save enricher %r failed", enricher)
-                self.enricher_errors.append(str(error) or type(error).__name__)
+                except Exception as error:
+                    # Never mark a completed base .gteg archive as failed after spool cleanup.
+                    _logger.exception("Post-save enricher %r failed", enricher)
+                    self.enricher_errors.append(str(error) or type(error).__name__)
         self.saved = saved
 
 
@@ -95,15 +134,16 @@ class RecordControl(QObject):
     recordingStarted = Signal(object, float)
     recordingSealed = Signal(str)
 
-    def __init__(self, window, recorder, args, buffer=None):
+    def __init__(self, window, recorder, args, buffer=None, viewer=None):
         super().__init__(window)
         self.window = window
+        self._viewer = viewer
         self.recorder = recorder
         self._buffer = buffer
         self.serial = args.serial
         self.source = dict(simulated=args.simulate, test_signal=args.test_signal, serial=args.serial)
         self.button = ToolbarButton("record.circle", "Record EEG")
-        self.button.setAccessibleDescription("Save the raw EEG and device channels to a .gteg recording.")
+        self.button.setAccessibleDescription("Save the raw EEG and device channels to a BDF+, EDF+, or .gteg recording.")
         self.button.clicked.connect(self.activate)
         self.message = QLabel()
         self.message.setProperty("role", "secondary")
@@ -117,6 +157,44 @@ class RecordControl(QObject):
         self._post_save_enrichers = []
         self._show_action("record.circle", "Record EEG")
         self.button.setEnabled(False)
+
+    def _resolve_viewer(self):
+        if self._viewer is not None:
+            return self._viewer
+        if hasattr(self.window, "pages"):
+            return self.window
+        central_fn = getattr(self.window, "centralWidget", None)
+        if callable(central_fn):
+            cw = central_fn()
+            if cw is not None:
+                return cw
+        return None
+
+    def is_plugin_context(self) -> bool:
+        """Return True when a plugin workspace (docked or popped-out) is active; else False."""
+        viewer = self._resolve_viewer()
+        if viewer is None:
+            return False
+        ctx_fn = getattr(viewer, "is_plugin_recording_context", None)
+        if callable(ctx_fn):
+            return bool(ctx_fn())
+        host = getattr(viewer, "plugin_host", None)
+        active_fn = getattr(host, "_active_or_popped_entry", None) if host is not None else None
+        if callable(active_fn) and active_fn() is not None:
+            return True
+        pages = getattr(viewer, "pages", None)
+        if pages is not None and callable(getattr(pages, "currentWidget", None)):
+            cur = pages.currentWidget()
+            if cur is not None and cur not in (
+                getattr(viewer, "montage", None),
+                getattr(viewer, "canvas", None),
+            ):
+                return True
+        return False
+
+    def default_recording_extension(self) -> str:
+        """Default to `.gteg` for plugin recordings and `.bdf` (BDF+ 24-bit) for standard recordings."""
+        return ".gteg" if self.is_plugin_context() else ".bdf"
 
     @property
     def buffer(self):
@@ -168,8 +246,8 @@ class RecordControl(QObject):
 
     def _begin_recording(self, dest, overwrite, *, create_parent=False):
         dest = Path(dest).expanduser().absolute()
-        if dest.suffix.lower() != ".gteg":
-            self._status("Choose a .gteg file", str(dest))
+        if dest.suffix.lower() not in SUPPORTED_RECORD_EXTENSIONS:
+            self._status("Choose a .bdf, .edf, or .gteg file", str(dest))
             return False
         try:
             if create_parent:
@@ -216,21 +294,44 @@ class RecordControl(QObject):
         self.message.setAccessibleDescription(detail)
         self.message.setVisible(bool(title))
 
+    def save_dialog_options(self) -> tuple[list[str], str, str]:
+        """Return `(filters, default_ext, default_filename)` for the active recording context."""
+        if self.is_plugin_context():
+            filters = [RECORD_FILTER_GTEG, RECORD_FILTER_BDF, RECORD_FILTER_EDF]
+            default_ext = ".gteg"
+        else:
+            filters = [RECORD_FILTER_BDF, RECORD_FILTER_EDF, RECORD_FILTER_GTEG]
+            default_ext = ".bdf"
+        prefix = "Unicorn-Simulation" if self.source["simulated"] else "Unicorn-EEG"
+        default_filename = f"{prefix}-{datetime.now():%Y%m%d-%H%M%S}{default_ext}"
+        return filters, default_ext, default_filename
+
     def choose_file(self):
-        dialog = QFileDialog(self.window, "Save EEG recording")
+        filters, default_ext, default_filename = self.save_dialog_options()
+        folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+        dialog = QFileDialog(self.window, "Save EEG recording", folder)
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         dialog.setOption(QFileDialog.Option.DontConfirmOverwrite, True)
         dialog.setFileMode(QFileDialog.FileMode.AnyFile)
-        dialog.setDefaultSuffix("gteg")
-        dialog.setNameFilter("EEG session (*.gteg)")
-        folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
-        dialog.setDirectory(folder)
-        prefix = "Unicorn-Simulation" if self.source['simulated'] else "Unicorn-EEG"
-        dialog.selectFile(f"{prefix}-{datetime.now():%Y%m%d-%H%M%S}.gteg")
+        dialog.setDefaultSuffix(default_ext.lstrip("."))
+        dialog.setNameFilters(filters)
+        dialog.selectNameFilter(filters[0])
+        if folder:
+            dialog.setDirectory(folder)
+        dialog.selectFile(default_filename)
         if not dialog.exec():
             return None
         files = dialog.selectedFiles()
-        return Path(files[0]) if files and files[0] else None
+        if not (files and files[0]):
+            return None
+        chosen = Path(files[0])
+        selected_filter = dialog.selectedNameFilter() if callable(getattr(dialog, "selectedNameFilter", None)) else ""
+        filter_ext = _FILTER_TO_EXT.get(selected_filter, default_ext)
+        if not chosen.suffix:
+            chosen = chosen.with_suffix(filter_ext)
+        elif chosen.name == default_filename and filter_ext != default_ext:
+            chosen = chosen.with_suffix(filter_ext)
+        return chosen
 
     def activate(self):
         if self.worker or self._choosing_file:
@@ -251,8 +352,8 @@ class RecordControl(QObject):
                 return
             if not retrying and (self.recorder.pending or not self.has_input):
                 return
-            if path.suffix.lower() != '.gteg':
-                self._status("Choose a .gteg file", str(path))
+            if path.suffix.lower() not in SUPPORTED_RECORD_EXTENSIONS:
+                self._status("Choose a .bdf, .edf, or .gteg file", str(path))
                 return
             if path.is_dir():
                 title = "Save failed · choose a new file" if retrying else "Couldn’t start recording"
@@ -261,7 +362,11 @@ class RecordControl(QObject):
             # A file can appear while the chooser is closing or later during acquisition.
             # Only an explicit Replace response grants permission to overwrite it.
             overwrite = False
-            if os.path.lexists(path):
+            sidecar_conflict = (
+                path.suffix.lower() in (".bdf", ".edf")
+                and os.path.lexists(sidecar_path_for(path))
+            )
+            if os.path.lexists(path) or sidecar_conflict:
                 choice = QMessageBox.question(self.window, "Replace recording?",
                                               f"Replace “{path.name}” when saving this recording?",
                                               QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -318,6 +423,8 @@ class RecordControl(QObject):
     def _finished(self):
         worker = self.worker
         self.worker = None
+        if worker is not None:
+            worker.wait(1000)
         self.save_failed = bool(worker.error)
         self.last_enricher_warnings = tuple(worker.enricher_errors)
         if self.save_failed:
@@ -334,6 +441,13 @@ class RecordControl(QObject):
             else:
                 title = "Recording saved" if worker.saved else "No samples recorded"
                 detail = str(worker.saved or "")
+            if worker.export_result is not None and worker.export_result.total_clipped_samples > 0:
+                clip_note = (
+                    f"{worker.export_result.total_clipped_samples:,} sample(s) clipped in "
+                    f"16-bit {worker.export_result.format.upper()}+ export"
+                )
+                title = "Recording saved (clipped)"
+                detail = f"{detail}\n{clip_note}" if detail else clip_note
             if worker.enricher_errors:
                 note = "Plugin post-save warning: " + "; ".join(worker.enricher_errors)
                 detail = f"{detail}\n{note}" if detail else note

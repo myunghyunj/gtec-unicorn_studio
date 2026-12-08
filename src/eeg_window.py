@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import os
+from pathlib import Path
 import sys
 from time import monotonic
 
@@ -12,6 +14,7 @@ from PySide6.QtCore import (
     QSettings as _RealQSettings,
     QSignalBlocker,
     QSize,
+    QStandardPaths,
     Qt,
     QTime,
     QTimer,
@@ -175,7 +178,7 @@ class ViewerWindow(QWidget):
         self._close_after_save = False
         self._closing_save_prompt = False
         self._color_scheme_connected = False
-        self.recording = RecordControl(window, buffer.recorder, args)
+        self.recording = RecordControl(window, buffer.recorder, args, viewer=self)
         self.record_button = self.recording.button
         self.recording.settled.connect(self.finish_pending_close)
         self.gteg_importer = GtegImportController(self)
@@ -290,6 +293,28 @@ class ViewerWindow(QWidget):
             seg_layout.addWidget(btn)
         return self.view_segment
 
+    def _build_file_menu(self, window):
+        self._file_menu = window.menuBar().addMenu("File")
+        self.record_menu_action = QAction("Record EEG…", window)
+        self.record_menu_action.setEnabled(False)
+        self.record_menu_action.triggered.connect(lambda _c=False: self.recording.activate())
+        self._file_menu.addAction(self.record_menu_action)
+
+        self.import_gteg_action = QAction("Import Recording…", window)
+        self.import_gteg_action.setShortcut("Ctrl+O")
+        self.import_gteg_action.triggered.connect(lambda _c=False: self.gteg_importer.activate())
+        self._file_menu.addAction(self.import_gteg_action)
+
+        self.export_action = QAction("Export…", window)
+        self.export_action.setShortcut("Ctrl+Shift+E")
+        self.export_action.triggered.connect(lambda _c=False: self.export_recording_dialog())
+        self._file_menu.addAction(self.export_action)
+
+        self.exit_replay_action = QAction("Exit Replay", window)
+        self.exit_replay_action.triggered.connect(lambda _c=False: self.gteg_importer.stop_replay())
+        self.exit_replay_action.setVisible(False)
+        self._file_menu.addAction(self.exit_replay_action)
+
     def _build_view_menu(self, window):
         self._view_menu = window.menuBar().addMenu("View")
         self._add_view_action("Electrode map", "Ctrl+0", lambda: self.show_raw(False))
@@ -299,13 +324,6 @@ class ViewerWindow(QWidget):
             "Pause display", "Space", lambda: self._trigger_pause_shortcut(window)
         )
         self.freeze_action.setEnabled(False)
-        self.import_gteg_action = self._add_view_action(
-            "Import .gteg recording…", "Ctrl+O", self.gteg_importer.activate
-        )
-        self.exit_replay_action = self._add_view_action(
-            "Exit .gteg replay", "", self.gteg_importer.stop_replay
-        )
-        self.exit_replay_action.setVisible(False)
         self._add_view_action("Viewer Settings…", "Ctrl+,", self.open_settings)
         self._add_view_action("Import MATLAB color map…", "", self.import_matlab_palette)
         self.simulation_action = self._add_view_action("Open simulation", "", self.simulationRequested.emit)
@@ -362,7 +380,7 @@ class ViewerWindow(QWidget):
         self.exit_replay_button = MacPushButton("Exit Replay")
         self.exit_replay_button.setObjectName("exitReplayButton")
         self.exit_replay_button.setFixedHeight(m["controlHeight"])
-        self.exit_replay_button.setToolTip("Exit .gteg replay and return to live viewer")
+        self.exit_replay_button.setToolTip("Exit replay and return to live viewer")
         self.exit_replay_button.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)
         self.exit_replay_button.clicked.connect(self.gteg_importer.stop_replay)
         self.exit_replay_button.hide()
@@ -382,6 +400,7 @@ class ViewerWindow(QWidget):
             "gearshape", "Viewer settings", shortcut_hint=QKeySequence("Ctrl+,").toString(native_keys),
         )
         self.settings_button.clicked.connect(self.open_settings)
+        self._build_file_menu(window)
         self._build_view_menu(window)
 
         self.appearance_button = AppearanceButton()
@@ -685,6 +704,155 @@ class ViewerWindow(QWidget):
     def _valid_details(self):
         self._prune_details(notify=True)
         return tuple(self.details.values())
+
+    def is_plugin_recording_context(self) -> bool:
+        """Return True when a docked or popped-out plugin workspace is active."""
+        host = getattr(self, "plugin_host", None)
+        active_fn = getattr(host, "_active_or_popped_entry", None) if host is not None else None
+        if callable(active_fn) and active_fn() is not None:
+            return True
+        current = self.pages.currentWidget() if hasattr(self, "pages") else None
+        return current is not None and current not in (
+            getattr(self, "montage", None),
+            getattr(self, "canvas", None),
+        )
+
+    def export_gteg_file(
+        self,
+        src_path: Path | str,
+        dst_path: Path | str | None = None,
+        *,
+        fmt: str = "bdf",
+        channels: str = "all",
+        overwrite: bool = True,
+    ):
+        """Export a `.gteg` archive to BDF+ or EDF+ (+ `.export.json` sidecar) using `gteg_export`."""
+        from gteg_export import export_gteg
+
+        return export_gteg(
+            src_path,
+            dst_path,
+            fmt=fmt,
+            channels=channels,
+            overwrite=overwrite,
+        )
+
+    def export_recording_dialog(self):
+        """Interactive `File -> Export…` flow converting a `.gteg` archive to BDF+ or EDF+."""
+        from gteg_export import sidecar_path_for
+
+        active_replay = (
+            self.gteg_importer.current_path
+            if self.gteg_importer.is_active and self.gteg_importer.current_path is not None
+            else None
+        )
+        if active_replay is not None and active_replay.suffix.lower() == ".gteg" and active_replay.is_file():
+            initial_src = str(active_replay)
+        else:
+            saved_dir = self.preferences.value("export/lastDirectory", "", type=str)
+            if isinstance(saved_dir, str) and saved_dir.strip() and Path(saved_dir).expanduser().is_dir():
+                initial_src = str(Path(saved_dir).expanduser())
+            else:
+                initial_src = (
+                    QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+                    or str(Path.home())
+                )
+
+        src_selected, _ = QFileDialog.getOpenFileName(
+            self.window_handle,
+            "Select .gteg Recording to Export",
+            initial_src,
+            "EEG session (*.gteg)",
+        )
+        if not src_selected:
+            return None
+        src_path = Path(src_selected).expanduser().resolve()
+        self.preferences.setValue("export/lastDirectory", str(src_path.parent))
+
+        filter_specs = (
+            ("BDF+ 24-bit EEG — all channels (*.bdf)", "bdf", "all"),
+            ("BDF+ 24-bit EEG — EEG only (*.bdf)", "bdf", "eeg"),
+            ("EDF+ 16-bit EEG — all channels (*.edf)", "edf", "all"),
+            ("EDF+ 16-bit EEG — EEG only (*.edf)", "edf", "eeg"),
+        )
+        default_name = f"{src_path.stem}.bdf"
+        chosen_dst, sel_filter = QFileDialog.getSaveFileName(
+            self.window_handle,
+            "Export Recording to BDF+ / EDF+",
+            str(src_path.parent / default_name),
+            ";;".join(item[0] for item in filter_specs),
+            filter_specs[0][0],
+            QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if not chosen_dst:
+            return None
+        fmt, channels = "bdf", "all"
+        for label_txt, f_code, ch_code in filter_specs:
+            if sel_filter == label_txt:
+                fmt, channels = f_code, ch_code
+                break
+
+        dst_path = Path(chosen_dst).expanduser().resolve()
+        if dst_path.name == default_name and fmt == "edf":
+            dst_path = dst_path.with_suffix(".edf")
+        elif dst_path.suffix.lower() == ".edf":
+            fmt = "edf"
+        elif dst_path.suffix.lower() == ".bdf":
+            fmt = "bdf"
+        else:
+            dst_path = dst_path.with_suffix(f".{fmt}")
+
+        if dst_path == src_path:
+            QMessageBox.warning(
+                self.window_handle,
+                "Could not export recording",
+                "Export destination cannot overwrite the source .gteg archive.",
+            )
+            return None
+
+        sidecar_dst = sidecar_path_for(dst_path)
+        if os.path.lexists(dst_path) or os.path.lexists(sidecar_dst):
+            choice = QMessageBox.question(
+                self.window_handle,
+                "Replace exported file?",
+                f"Replace “{dst_path.name}” and “{sidecar_dst.name}”?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if choice != QMessageBox.StandardButton.Yes:
+                return None
+
+        try:
+            result = self.export_gteg_file(
+                src_path,
+                dst_path,
+                fmt=fmt,
+                channels=channels,
+                overwrite=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(
+                self.window_handle,
+                "Could not export recording",
+                str(exc),
+            )
+            return None
+
+        detail = f"{result.output_path}\nSidecar: {result.sidecar_path}"
+        if result.total_clipped_samples > 0:
+            clip_msg = (
+                f"{result.total_clipped_samples:,} sample(s) clipped in 16-bit EDF+ export. "
+                "Export as BDF+ (.bdf) for lossless 24-bit full-range fidelity."
+            )
+            self.recording._status(f"Exported {result.format.upper()}+ (clipped)", f"{detail}\n{clip_msg}")
+            QMessageBox.information(
+                self.window_handle,
+                "EDF+ Export Completed with Clipping",
+                f"Saved {result.output_path.name} and {result.sidecar_path.name}.\n\n{clip_msg}",
+            )
+        else:
+            self.recording._status(f"Exported {result.format.upper()}+", detail)
+        return result
 
     def register_plugin(self, plugin):
         return self.plugin_host.register_plugin(plugin)
@@ -1364,7 +1532,7 @@ class ViewerWindow(QWidget):
             tip = (
                 f"Replaying {self.replay_detail}"
                 if self.replay_detail
-                else "Replaying imported .gteg recording"
+                else "Replaying imported recording"
             )
         elif effective_error:
             tip = f"Headset disconnected: {effective_error}"
@@ -1501,9 +1669,18 @@ class ViewerWindow(QWidget):
         self._sync_detail_pause_actions()
         self._update_stream_status(age, stale)
         self.recording.set_input_available(not is_replay and not stale and not effective_error)
+        if hasattr(self, "record_menu_action"):
+            self.record_menu_action.setEnabled(self.record_button.isEnabled())
+            self.record_menu_action.setText(
+                "Stop and Save Recording"
+                if self.buffer.recorder.recording
+                else ("Save Recording As…" if self.recording.save_failed else "Record EEG…")
+            )
         busy_saving = bool(self.buffer.recorder.pending or self.recording.worker is not None)
         self.import_button.setEnabled(not busy_saving)
         self.import_gteg_action.setEnabled(not busy_saving)
+        if hasattr(self, "export_action"):
+            self.export_action.setEnabled(not busy_saving)
         self.exit_replay_button.setVisible(is_replay)
         self.exit_replay_button.setEnabled(not busy_saving)
         self.exit_replay_action.setVisible(is_replay)

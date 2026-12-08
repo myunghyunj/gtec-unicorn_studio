@@ -5,7 +5,7 @@
 <h1 align="center">gtec-Unicorn Studio</h1>
 
 <p align="center">
-  Cross-platform 8-channel 250 Hz EEG studio, lossless <code>.gteg</code> recorder/replay tool, and Python plugin SDK for the g.tec Unicorn Hybrid Black — works with live Bluetooth hardware or built-in simulation.
+  Cross-platform 8-channel 250 Hz EEG studio, BDF+/EDF+/<code>.gteg</code> recorder &amp; replay tool, and Python plugin SDK for the g.tec Unicorn Hybrid Black — works with live Bluetooth hardware or built-in simulation.
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 ## Highlights
 
 - **Live 250 Hz EEG & Spectrum:** Electrode map, 8-channel raw traces, posterior view (`PO7`/`Oz`/`PO8`), per-electrode FFT/STFT (**MATLAB Jet**, Parula, Intan, Viridis, or custom MATLAB RGB CSV), linear band power, and 3D head motion inspector.
-- **Lossless `.gteg` v1.0 Archive & Replay:** Unfiltered 17-channel `float32` EEG + telemetry, `float64` timestamps, exact `uint32` counters, and SHA-256 verification — replay at 250 Hz across all views and plugins (`⌘O`).
+- **Standard BDF+/EDF+ & Lossless `.gteg` Recording, Export & Replay:** Clicking **Record EEG** defaults to standard 24-bit **BDF+ (`.bdf`)** (+ `.export.json` sidecar) on standard EEG views (`Map`, `Traces`, `Posterior`) and lossless **`.gteg` v1.0** when a plugin workspace is active, with `.bdf`, `.edf`, and `.gteg` selectable in the Save dialog. Convert `.gteg` archives anytime via **`gteg-export`** or **File → Export…** (`⌘⇧E`), and import `.gteg`, `.bdf`, `.edf`, `.csv`, or custom-extension recordings for 250 Hz replay (`⌘O`).
 - **In-Process Plugin SDK:** Built-in **Doodle Jump Neurofeedback** (`⌘3`) — featuring a flush bottom-right fluorescent **Target Alpha Bandpower** `8–12 Hz` ring (`Without Aid` masked vs. `With Aid` visible), a minimalist macOS-style inspector sidebar with unified top-bar `.gteg` recording status, unlimited chronological run logging, `2–25 Hz` STFT alpha pulse-train spectrogram, and synchronized `.gteg` / `.mp4` replay — plus zero-import discovery for single-file `.py` and `plugin.json` plugins sharing the single Bluetooth connection.
 - **macOS & Windows Ready:** Built on **g.Pype v4.2.0** and `gtec-unicorn 2.0.0` (no separate device license code required) with built-in GitHub Releases update checks (**Help → Check for Updates…**).
 
@@ -49,7 +49,7 @@ Drop `--simulate` to connect to a powered-on Unicorn Hybrid Black headset (see [
 
 | Guide | Contents |
 | --- | --- |
-| [User Guide & CLI Reference](docs/USER_GUIDE.md) | Controls, shortcuts, screenshot gallery, `.gteg` v1.0 format, packaging, CLI tools, and vendor docs |
+| [User Guide & CLI Reference](docs/USER_GUIDE.md) | Controls, shortcuts, screenshot gallery, BDF+/EDF+/`.gteg` formats, `gteg-export`, packaging, CLI tools, and vendor docs |
 | [Custom Plugins & Templates](docs/CUSTOM_PLUGINS.md) | Copy-paste templates for motor-cortex Mu/Beta sensors and 8-node contact calibrators |
 | [Plugin Architecture](docs/PLUGIN_ARCHITECTURE.md) | `PluginHost`, `eeg_plugin_sdk`, `ctx.shared_state`, and `.gteg` enrichment internals |
 | [Doodle Jump Plugin Spec](docs/DOODLE_PLUGIN_SPEC.md) | Neurofeedback DSP contract, flush bottom-right Target Alpha Bandpower ring (`Without Aid` / `With Aid` unlimited chronological runs), macOS-style side panel & unified top-bar recording, `8–12 Hz` pulse-train spectrogram, foldable columns, dry-cap guard, and `.gteg` / `.mp4` replay spec |

@@ -1,4 +1,4 @@
-"""Toolbar `.gteg` session import controller and read-only 250 Hz in-viewer replay driver."""
+"""Toolbar multi-format EEG session import controller (`.gteg`, `.bdf`, `.edf`, `.csv`) and 250 Hz replay driver."""
 
 from __future__ import annotations
 
@@ -16,11 +16,21 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 from shiboken6 import isValid
 
 from eeg_toolbar import ToolbarButton
+from gteg_export import load_any_recording_session
 from gteg_format import GtegReplaySource, GtegSession, read_gteg
 
 _logger = logging.getLogger(__name__)
 
-__all__ = ["GtegImportController"]
+__all__ = ["GtegImportController", "IMPORT_RECORDING_FILTER"]
+
+IMPORT_RECORDING_FILTER: str = (
+    "EEG recordings (*.gteg *.bdf *.edf *.csv);;"
+    "BDF / BDF+ 24-bit EEG (*.bdf);;"
+    "EDF / EDF+ 16-bit EEG (*.edf);;"
+    "Unicorn Studio archive (*.gteg);;"
+    "CSV EEG recording (*.csv);;"
+    "All files (*)"
+)
 
 CANONICAL_EEG_CHANNELS: tuple[str, ...] = ("Fz", "C3", "Cz", "C4", "Pz", "PO7", "Oz", "PO8")
 CANONICAL_TELEMETRY_CHANNELS: tuple[str, ...] = (
@@ -373,12 +383,14 @@ class GtegImportController(QObject):
         native_keys = QKeySequence.SequenceFormat.NativeText
         self.button = ToolbarButton(
             "arrow.down",
-            "Import .gteg recording",
+            "Import recording",
             shortcut_hint=QKeySequence("Ctrl+O").toString(native_keys),
-            hover_bubble="Import .gteg",
+            hover_bubble="Import recording",
         )
         self.button.setObjectName("importGtegButton")
-        self.button.setAccessibleDescription("Import and replay a recorded .gteg EEG session.")
+        self.button.setAccessibleDescription(
+            "Import and replay a recorded .gteg, .bdf, .edf, or .csv EEG session."
+        )
         self.button.clicked.connect(self.activate)
 
         self._choosing_file = False
@@ -387,6 +399,7 @@ class GtegImportController(QObject):
         self._source: GtegReplaySource | None = None
         self._session: GtegSession | None = None
         self._path: Path | None = None
+        self._imported_format: str = ""
         self._eeg_col_indices: tuple[int, ...] = tuple(range(8))
         self._tel_col_indices: tuple[int, ...] = tuple(range(8, 17))
         self._position_sample: int = 0
@@ -410,6 +423,10 @@ class GtegImportController(QObject):
     @property
     def current_path(self) -> Path | None:
         return self._path
+
+    @property
+    def imported_format(self) -> str:
+        return self._imported_format
 
     @property
     def session(self) -> GtegSession | None:
@@ -471,9 +488,9 @@ class GtegImportController(QObject):
         try:
             selected, _ = QFileDialog.getOpenFileName(
                 self.viewer.window_handle,
-                "Import .gteg Recording",
+                "Import EEG Recording",
                 self._initial_directory(),
-                "EEG session (*.gteg)",
+                IMPORT_RECORDING_FILTER,
             )
         finally:
             self._choosing_file = False
@@ -515,9 +532,37 @@ class GtegImportController(QObject):
         for plugin in tuple(getattr(host, "plugins", ())):
             self._notify_plugin(plugin, method_name, *args)
 
-    def _load_replay_on_plugin(self, plugin: Any, path: Path) -> str | None:
-        err = self._notify_plugin(plugin, "load_replay_gteg", path)
-        if err is None:
+    def _plugin_supports_session_hook(self, plugin: Any) -> bool:
+        for target in (plugin, getattr(plugin, "workspace", None), getattr(plugin, "widget", None)):
+            if target is not None and callable(getattr(target, "load_replay_session", None)):
+                return True
+        return False
+
+    def _load_replay_on_plugin(
+        self,
+        plugin: Any,
+        path: Path,
+        *,
+        session: GtegSession | None = None,
+        imported_format: str = "gteg",
+    ) -> str | None:
+        if session is not None and self._plugin_supports_session_hook(plugin):
+            err = self._notify_plugin(plugin, "load_replay_session", session, path)
+            if err is None:
+                return None
+        elif imported_format == "gteg" and path.suffix.lower() == ".gteg":
+            err = self._notify_plugin(plugin, "load_replay_gteg", path)
+            if err is None:
+                return None
+        else:
+            # Non-.gteg standard recordings (.bdf/.edf/.csv) do not carry plugin game_state ZIP
+            # members; return plugins cleanly to live-stream listener state without warning modals.
+            prev_stopping = self._stopping
+            self._stopping = True
+            try:
+                self._notify_plugin(plugin, "exit_replay_mode")
+            finally:
+                self._stopping = prev_stopping
             return None
         # Ensure the failing plugin exits any previous archive without stopping host replay.
         prev_stopping = self._stopping
@@ -529,9 +574,14 @@ class GtegImportController(QObject):
         return f"{self._plugin_label(plugin)}: {err}"
 
     def notify_plugin_replay(self, plugin: Any) -> None:
-        """Sync a newly mounted plugin into the active `.gteg` replay session, if any."""
+        """Sync a newly mounted plugin into the active replay session, if any."""
         if self.is_active and self._path is not None:
-            failure = self._load_replay_on_plugin(plugin, self._path)
+            failure = self._load_replay_on_plugin(
+                plugin,
+                self._path,
+                session=self._session,
+                imported_format=self._imported_format or "gteg",
+            )
             if failure is not None:
                 QMessageBox.warning(
                     self.viewer.window_handle,
@@ -721,11 +771,15 @@ class GtegImportController(QObject):
             return False
         dest = Path(path).expanduser()
         try:
-            session = read_gteg(dest, verify_checksums=True)
+            session, imported_fmt = load_any_recording_session(
+                dest,
+                default_sample_rate_hz=float(self.viewer.fs),
+                verify_checksums=True,
+            )
         except (OSError, ValueError, TypeError) as exc:
             QMessageBox.warning(
                 self.viewer.window_handle,
-                "Could not import .gteg recording",
+                "Could not import recording",
                 str(exc),
             )
             return False
@@ -733,7 +787,7 @@ class GtegImportController(QObject):
         if session.sample_count <= 0:
             QMessageBox.warning(
                 self.viewer.window_handle,
-                "Could not import .gteg recording",
+                "Could not import recording",
                 f"“{dest.name}” contains 0 EEG samples.",
             )
             return False
@@ -744,7 +798,7 @@ class GtegImportController(QObject):
         ):
             QMessageBox.warning(
                 self.viewer.window_handle,
-                "Could not import .gteg recording",
+                "Could not import recording",
                 f"“{dest.name}” was recorded at {session.sample_rate_hz:g} Hz, "
                 f"which does not match the viewer’s {self.viewer.fs:g} Hz sampling rate.",
             )
@@ -755,7 +809,7 @@ class GtegImportController(QObject):
         except ValueError as exc:
             QMessageBox.warning(
                 self.viewer.window_handle,
-                "Could not import .gteg recording",
+                "Could not import recording",
                 f"“{dest.name}” has an invalid channel layout: {exc}",
             )
             return False
@@ -779,6 +833,7 @@ class GtegImportController(QObject):
 
         self._session = session
         self._path = resolved
+        self._imported_format = imported_fmt
         self._source = source
         self._eeg_col_indices = eeg_cols
         self._tel_col_indices = tel_cols
@@ -800,7 +855,12 @@ class GtegImportController(QObject):
         host = getattr(self.viewer, "plugin_host", None)
         if host is not None:
             for plugin in tuple(getattr(host, "plugins", ())):
-                msg = self._load_replay_on_plugin(plugin, resolved)
+                msg = self._load_replay_on_plugin(
+                    plugin,
+                    resolved,
+                    session=session,
+                    imported_format=imported_fmt,
+                )
                 if msg is not None:
                     failures.append(msg)
 
@@ -1014,6 +1074,7 @@ class GtegImportController(QObject):
             self._source = None
             self._session = None
             self._path = None
+            self._imported_format = ""
             self._eeg_col_indices = tuple(range(8))
             self._tel_col_indices = tuple(range(8, 17))
             self._position_sample = 0
@@ -1038,6 +1099,7 @@ class GtegImportController(QObject):
         self._source = None
         self._session = None
         self._path = None
+        self._imported_format = ""
         self._eeg_col_indices = tuple(range(8))
         self._tel_col_indices = tuple(range(8, 17))
         self._position_sample = 0

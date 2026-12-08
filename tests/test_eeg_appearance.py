@@ -1072,8 +1072,8 @@ class AppearanceTest(unittest.TestCase):
         )
         self.assertEqual(viewer.import_button.objectName(), "importGtegButton")
         self.assertEqual(viewer.import_button.symbol, "arrow.down")
-        self.assertIn("Import .gteg", viewer.import_button.hover_bubble_text)
-        self.assert_icon_action(viewer.import_button, "Import .gteg recording")
+        self.assertIn("Import recording", viewer.import_button.hover_bubble_text)
+        self.assert_icon_action(viewer.import_button, "Import recording")
         self.assertGreater(
             viewer.import_button.geometry().left(),
             viewer.record_button.geometry().right(),
@@ -1122,7 +1122,7 @@ class AppearanceTest(unittest.TestCase):
                 self.assertIs(bubble, viewer.import_button.hover_bubble_widget)
                 self.assertIsInstance(bubble, _HoverBubble)
                 self.assertEqual(bubble.light, mode == "light")
-                self.assertIn("Import .gteg", bubble.text)
+                self.assertIn("Import recording", bubble.text)
                 self.assertEqual(bubble.pointer_edge, "top")
 
                 rendered = bubble.grab().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
@@ -1167,7 +1167,7 @@ class AppearanceTest(unittest.TestCase):
         self.app.processEvents()
         for button, expected_substr in (
             (viewer.record_button, "Record EEG"),
-            (viewer.import_button, "Import .gteg"),
+            (viewer.import_button, "Import recording"),
             (viewer.freeze, "Pause display"),
             (viewer.settings_button, "Viewer settings"),
             (viewer.appearance_button, "appearance"),

@@ -8,8 +8,8 @@
     <key>CFBundleDisplayName</key><string>gtec-Unicorn Studio</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.3.0</string>
-    <key>CFBundleVersion</key><string>1.3.0</string>
+    <key>CFBundleShortVersionString</key><string>1.4.0</string>
+    <key>CFBundleVersion</key><string>1.4.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSBluetoothAlwaysUsageDescription</key><string>gtec-Unicorn Studio uses Bluetooth to stream EEG from your g.tec Unicorn Hybrid Black headset.</string>
 </dict>

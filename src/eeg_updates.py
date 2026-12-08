@@ -60,6 +60,12 @@ _ASSET = re.compile(
 _DEFAULT_URLOPEN = urllib.request.urlopen
 
 BUNDLED_RELEASE_NOTES: dict[str, str] = {
+    "1.4.0": """
+- **BDF+ & EDF+ Export (`gteg-export` & `File → Export…`)**: One-way export from lossless `.gteg` archives to 24-bit BDF+ (`~0.0894 µV/step` native ADS1299 resolution) and 16-bit EDF+ (DC-offset removed, `0.1 µV/step` with explicit clipped-sample reporting), accompanied by a `<stem>.export.json` provenance, scaling, and counter-gap sidecar.
+- **Context-Aware Default Recording Formats**: Clicking `Record EEG` defaults to standard 24-bit BDF+ (`.bdf` + `.export.json`) on standard EEG views (`Map`, `Traces`, `Posterior`) and defaults to lossless `.gteg` whenever a plugin workspace is active, with `.bdf`, `.edf`, and `.gteg` selectable in the Save dialog.
+- **Universal Multi-Format 250 Hz Replay (`⌘O` / `Ctrl+O`)**: Import and replay `.gteg`, `.bdf` (BDF/BDF+), `.edf` (EDF/EDF+), `.csv`, or custom-extension EEG recordings directly inside the studio across all views.
+- **Gap, Dropout & Event Annotations**: Dropped hardware counter packets, `validation != 1` dropouts, partial final-record padding, sub-second start times, and plugin/protocol markers (`Without Aid`, `With Aid`, EO/EC cues) map cleanly to EDF+/BDF+ TAL annotations.
+""".strip(),
     "1.3.0": """
 - **Target Alpha Bandpower Ring**: Anchored flush to the bottom-right corner of the Doodle Jump canvas with fluorescent green/mint accents and clear neurofeedback state labels (`BELOW TARGET`, `IN TARGET`, `ABOVE TARGET`, `SIGNAL HOLD`, `Feedback Masked`).
 - **macOS-Native Inspector Side Panel**: Redesigned the Doodle Jump sidebar with a unified glass inspector container, hairline dividers, `CapsuleSwitch` toggles, `MacComboBox` dropdowns, and minimalist `MacPushButton` controls.
