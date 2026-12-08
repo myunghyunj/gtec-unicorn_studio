@@ -60,6 +60,11 @@ _ASSET = re.compile(
 _DEFAULT_URLOPEN = urllib.request.urlopen
 
 BUNDLED_RELEASE_NOTES: dict[str, str] = {
+    "1.4.1": """
+- **Doodle Jump `.BDF` / Multi-Format Plugin Replay**: Replay `.bdf`/`.BDF`, `.edf`/`.EDF`, `.csv`, and `.gteg` recordings directly inside Doodle Jump Neurofeedback via the plugin `Replay` button (`Plugins → Load Replay…`) or top-bar `Import recording` (`⌘O` / `Ctrl+O`), with format-aware `REPLAY (.bdf)` badges and synchronized playhead scrubbing.
+- **Active `.BDF` Neurofeedback Timeline & TAL Recovery**: Synthesizes deterministic 20 Hz auto-steered neurofeedback gameplay alongside the `8–12 Hz` Alpha Pulse-Train Spectrogram and `Target Alpha Bandpower` concentric ring when replaying `.BDF` files, recovering calibrated baselines and `Without Aid` / `With Aid` trial markers from BDF+/EDF+ TAL annotations (or scaling to the recording's resting posterior alpha median).
+- **`.BDF` Gameplay Video Export & Sample-Rate Adaptation**: Supports rendering offscreen `.mp4` gameplay replay videos (`Video` button / `nf_doodle_replay.py`) from `.bdf`/`.BDF` recordings and automatically resamples external non-250 Hz BDF/EDF recordings onto the 250 Hz replay grid.
+""".strip(),
     "1.4.0": """
 - **BDF+ & EDF+ Export (`gteg-export` & `File → Export…`)**: One-way export from lossless `.gteg` archives to 24-bit BDF+ (`~0.0894 µV/step` native ADS1299 resolution) and 16-bit EDF+ (DC-offset removed, `0.1 µV/step` with explicit clipped-sample reporting), accompanied by a `<stem>.export.json` provenance, scaling, and counter-gap sidecar.
 - **Context-Aware Default Recording Formats**: Clicking `Record EEG` defaults to standard 24-bit BDF+ (`.bdf` + `.export.json`) on standard EEG views (`Map`, `Traces`, `Posterior`) and defaults to lossless `.gteg` whenever a plugin workspace is active, with `.bdf`, `.edf`, and `.gteg` selectable in the Save dialog.

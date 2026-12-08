@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gtec-unicorn-studio"
-version = "1.4.0"
+version = "1.4.1"
 description = "Cross-platform macOS & Windows 250 Hz EEG studio, BDF+/EDF+/.gteg recorder & exporter, and extensible neurofeedback/BCI plugin SDK for the g.tec Unicorn Hybrid Black."
 readme = "README.md"
 license = { file = "LICENSE" }
